@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>牌局历史 · 德州扑克</title>
+<link rel="stylesheet" href="history-viewer.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 4C20 18 6 26 6 40a12 12 0 0 0 22 6c-1 6-4 10-9 13h26c-5-3-8-7-9-13a12 12 0 0 0 22-6C58 26 44 18 32 4Z" fill="currentColor"/></svg>
+    <div class="brand-text">
+      <b>牌局历史</b>
+      <span>本机保存的每手完整记录 · 底牌 / 行动 / 底池 / 盈亏</span>
+    </div>
+  </div>
+  <div class="top-actions">
+    <button id="btn-refresh" class="btn" type="button" title="重新读取记录文件">刷新</button>
+    <button id="btn-add-dir" class="btn" type="button" title="添加其他存放记录文件的文件夹">添加文件夹</button>
+    <button id="btn-copy" class="btn" type="button" title="把当前场次复制为 Markdown 文本">复制文本</button>
+    <button id="btn-export-json" class="btn btn-gold" type="button" title="导出当前场次为 JSON 文件">导出 JSON</button>
+  </div>
+</header>
+
+<main class="layout">
+  <aside class="side">
+    <div class="side-head">
+      <span class="side-title">场次</span>
+      <span class="side-count" id="session-count"></span>
+    </div>
+    <div id="sessions" class="sessions"></div>
+    <div class="dirs">
+      <div class="dirs-head">
+        <span class="side-title">记录文件夹</span>
+        <button id="btn-add-dir-mini" class="mini-btn" type="button">添加</button>
+      </div>
+      <div id="dirs" class="dir-list"></div>
+    </div>
+  </aside>
+
+  <section class="content">
+    <div id="summary" class="summary"></div>
+    <div id="hands" class="hands"></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+<script src="history-viewer.js"></script>
+</body>
+</html>

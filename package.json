@@ -1,0 +1,37 @@
+{
+  "name": "texas-poker-lan",
+  "productName": "德州扑克",
+  "version": "1.1.0",
+  "description": "多人联网德州扑克：本机作服务器，浏览器或桌面应用开局，支持公网联机",
+  "main": "desktop/main.js",
+  "scripts": {
+    "start": "node server.js",
+    "app": "electron .",
+    "host-key": "node scripts/host-key.js",
+    "history-viewer": "electron desktop/history.js",
+    "test": "node scripts/test-engine.js && node scripts/test-gameplay.js && node scripts/test-ws.js && node scripts/test-features.js && node scripts/test-tunnel-tailscale.js",
+    "test:gameplay": "node scripts/test-gameplay.js",
+    "test:features": "node scripts/test-features.js",
+    "test:viewer": "node scripts/test-viewer.js",
+    "test:public": "node scripts/test-tunnel.js",
+    "test:reconnect": "node scripts/test-tunnel-reconnect.js",
+    "test:health": "node scripts/test-tunnel-health.js",
+    "test:tailscale": "node scripts/test-tunnel-tailscale.js",
+    "ui-check": "node scripts/ui-shot.js",
+    "ui-features": "node scripts/ui-features.js",
+    "ui-gameplay": "node scripts/ui-gameplay.js",
+    "ui-public": "node scripts/ui-tunnel.js",
+    "ui-app": "node scripts/test-desktop.js",
+    "dist": "node scripts/build-app.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.8.2"
+  }
+}

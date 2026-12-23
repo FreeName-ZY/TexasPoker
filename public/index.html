@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>德州扑克 · 多人联机</title>
+<meta name="theme-color" content="#0a1f18">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d3a2d'/%3E%3Ctext x='32' y='47' font-size='40' text-anchor='middle' fill='%23e8c26a'%3E%E2%99%A0%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ================= 大厅 ================= -->
+  <section id="screen-lobby" class="screen active">
+    <div class="lobby-glow"></div>
+    <div class="lobby-card">
+      <div class="brand-mark">
+        <svg viewBox="0 0 64 64" class="spade-logo" aria-hidden="true">
+          <path d="M32 4C20 18 6 26 6 40a12 12 0 0 0 22 6c-1 6-4 10-9 13h26c-5-3-8-7-9-13a12 12 0 0 0 22-6C58 26 44 18 32 4Z" fill="currentColor"/>
+        </svg>
+      </div>
+      <h1 class="lobby-title" id="lobby-title">德州扑克</h1>
+      <p class="lobby-sub" id="lobby-sub">多人联网对战 · 你的电脑就是服务器</p>
+
+      <!-- 账号：登录 / 申请（申请后需房主在本机应用内审核通过） -->
+      <div id="auth-box" class="auth-box">
+        <div class="auth-tabs">
+          <button id="tab-login" class="auth-tab active" type="button">登录</button>
+          <button id="tab-register" class="auth-tab" type="button">申请账号</button>
+        </div>
+        <div id="auth-login" class="auth-pane">
+          <div class="field">
+            <label for="login-user">账号</label>
+            <input id="login-user" type="text" maxlength="16" placeholder="输入账号" autocomplete="username" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="login-pass">密码</label>
+            <input id="login-pass" type="password" maxlength="32" placeholder="输入密码" autocomplete="current-password">
+          </div>
+          <div class="remember-row">
+            <label class="remember-check" for="remember-login">
+              <input id="remember-login" type="checkbox" checked>
+              <span>记住账号和密码（下次打开直接点登录）</span>
+            </label>
+            <button id="btn-clear-saved" class="btn-forget hidden" type="button">清除已记住</button>
+          </div>
+          <button id="btn-login" class="btn btn-blue btn-block" type="button">登录</button>
+        </div>
+        <div id="auth-register" class="auth-pane hidden">
+          <div class="field">
+            <label for="reg-name">桌上显示昵称</label>
+            <input id="reg-name" type="text" maxlength="12" placeholder="例如：阿明（留空则用账号）" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="reg-user">登录账号（2–16 位字母 / 数字 / 下划线 / 中文）</label>
+            <input id="reg-user" type="text" maxlength="16" placeholder="设置登录账号" autocomplete="username" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="reg-pass">密码（4–32 位）</label>
+            <input id="reg-pass" type="password" maxlength="32" placeholder="设置密码" autocomplete="new-password">
+          </div>
+          <div class="field">
+            <label for="reg-pass2">确认密码</label>
+            <input id="reg-pass2" type="password" maxlength="32" placeholder="再输入一次密码" autocomplete="new-password">
+          </div>
+          <button id="btn-register" class="btn btn-gold btn-block" type="button">提交账号申请</button>
+        </div>
+        <div id="auth-msg" class="auth-msg"></div>
+        <div class="auth-note">需要房主审核通过后才能登录进入房间；账号与密码只保存在房主的服务器里。</div>
+      </div>
+
+      <!-- 已登录状态 -->
+      <div id="account-bar" class="account-bar hidden">
+        <div class="account-info">已登录：<b id="account-name"></b><span id="account-user"></span></div>
+        <button id="btn-logout" class="link-inline" type="button">退出登录</button>
+      </div>
+
+      <!-- 仅房主本机可见：其他人的账号申请 -->
+      <div id="accounts-box" class="accounts-box hidden">
+        <div class="accounts-head">
+          <div class="box-title">账号申请审核 <span class="accounts-count" id="accounts-pending-count">0 待审核</span></div>
+          <span class="host-only-tag">仅房主本机可见</span>
+        </div>
+        <div id="accounts-list" class="accounts-list"></div>
+      </div>
+
+      <!-- 登录后的游戏操作区 -->
+      <div id="lobby-main" class="lobby-main hidden">
+        <!-- 创建 / 加入房间改为弹窗，主界面留出来显示账号申请并处理 -->
+        <div id="lobby-actions" class="lobby-actions hidden">
+          <button id="btn-open-create" class="lobby-action gold" type="button">
+            <span class="la-title">创建房间</span>
+            <span class="la-sub">设置盲注和初始筹码，开一桌等朋友加入</span>
+          </button>
+          <button id="btn-open-join" class="lobby-action blue" type="button">
+            <span class="la-title">加入房间</span>
+            <span class="la-sub">输入 4 位房间码，坐进朋友的牌桌</span>
+          </button>
+        </div>
+
+        <div class="lan-hint" id="lan-hint">正在获取服务器信息…</div>
+
+        <div class="remote-box hidden" id="remote-box">
+          <div class="remote-head">
+            <div class="box-title">加入异地牌局 <span class="remote-tag">应用版</span></div>
+            <div class="remote-desc">把房主发来的邀请链接粘贴到这里，就能直接连上房主的牌局服务器，无需打开浏览器。</div>
+          </div>
+          <div class="remote-row">
+            <input id="remote-url" type="text" placeholder="粘贴房主的邀请链接，如 https://xxxx.lhr.life/r/ABCD" autocomplete="off" spellcheck="false" aria-label="房主的邀请链接">
+            <button id="btn-remote-join" class="btn btn-blue btn-sm" type="button">连接并加入</button>
+          </div>
+        </div>
+
+        <div class="public-box hidden" id="public-box">
+          <div class="public-main">
+            <div class="public-title">公网联机 <span class="public-badge" id="public-badge">未开启</span></div>
+            <div class="public-desc" id="public-desc">不在同一 Wi-Fi 也能玩：自动生成公网链接，发给朋友点开即可加入</div>
+          </div>
+          <button id="btn-public" class="btn btn-blue btn-sm">开启</button>
+        </div>
+        <div class="public-result hidden" id="public-result">
+          <input id="public-url" type="text" readonly spellcheck="false" aria-label="公网房间地址">
+          <button id="btn-copy-public" class="btn btn-gold btn-sm">复制链接</button>
+        </div>
+      </div>
+
+      <ul class="lobby-rules">
+        <li>所有玩家都需要申请账号并等房主审核通过，登录后才能进房间</li>
+        <li>同一 Wi-Fi（局域网）内的玩家打开局域网地址，登录后可以创建自己的房间，也可以输入房间码加入</li>
+        <li>不在同一 Wi-Fi？房主点「开启公网联机」，把公网链接发给朋友；公网访客登录后输入房间码加入</li>
+      </ul>
+      <button id="btn-lobby-rules" class="link-btn" type="button">查看游戏规则</button>
+    </div>
+  </section>
+
+  <!-- ================= 牌桌 ================= -->
+  <section id="screen-room" class="screen">
+    <header id="topbar">
+      <div class="brand-mini">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 4C20 18 6 26 6 40a12 12 0 0 0 22 6c-1 6-4 10-9 13h26c-5-3-8-7-9-13a12 12 0 0 0 22-6C58 26 44 18 32 4Z" fill="currentColor"/></svg>
+        <span id="brand-mini-name">德州扑克</span>
+      </div>
+      <button id="btn-copy-code" class="pill pill-code" title="复制房间邀请链接">
+        <span class="pill-label">房间码</span>
+        <b id="room-code-label">----</b>
+        <span class="pill-sub">复制链接</span>
+      </button>
+      <span class="pill pill-info" id="room-info">盲注 10/20</span>
+      <div class="topbar-spacer"></div>
+      <button id="btn-sound" class="icon-btn" title="音效开关" aria-pressed="true">音效</button>
+      <button id="btn-rules" class="icon-btn" title="游戏规则">规则</button>
+      <button id="btn-panel-toggle" class="icon-btn" title="牌局记录与聊天">记录</button>
+      <button id="btn-leave" class="icon-btn ghost" title="退出房间">退出</button>
+    </header>
+
+    <main id="table-area">
+      <div id="table">
+        <div id="table-felt">
+          <div class="felt-ring"></div>
+          <div class="felt-line"></div>
+        </div>
+        <div id="table-center">
+          <div id="pot-chip" class="hidden">底池 <b id="pot-value">0</b></div>
+          <div id="board"></div>
+          <div id="hero-hand" class="hero-hand hidden"></div>
+          <div id="center-note"></div>
+        </div>
+        <div id="seats"></div>
+        <div id="result-banner" class="hidden"></div>
+      </div>
+    </main>
+
+    <div id="action-bar">
+      <!-- 我的回合 -->
+      <div id="bar-turn" class="bar-mode hidden">
+        <div class="turn-top">
+          <div id="turn-hint" class="turn-hint"></div>
+          <button id="btn-timecard" class="btn-timecard" type="button" title="使用一张加时卡，本回合延长 1 分钟（每手 5 张）">加时卡 ×5</button>
+        </div>
+        <div id="controls-main" class="controls">
+          <button id="btn-fold" class="btn btn-fold">弃牌</button>
+          <button id="btn-checkcall" class="btn btn-call">过牌</button>
+          <button id="btn-raise" class="btn btn-raise">加注</button>
+        </div>
+        <div id="controls-raise" class="controls raise-panel hidden">
+          <div class="raise-presets">
+            <button class="preset" id="btn-raise-min">最小加注</button>
+            <button class="preset" id="btn-raise-half">半池</button>
+            <button class="preset" id="btn-raise-pot">满池</button>
+            <button class="preset" id="btn-raise-allin">全下</button>
+          </div>
+          <div class="raise-row">
+            <input type="range" id="raise-slider" min="0" max="100" step="1" value="0">
+            <div class="raise-value">
+              <span>加注到</span>
+              <input type="number" id="raise-input" inputmode="numeric">
+            </div>
+          </div>
+          <div class="raise-buttons">
+            <button id="btn-raise-cancel" class="btn btn-ghost">取消</button>
+            <button id="btn-raise-confirm" class="btn btn-raise">确认加注</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 等待他人 -->
+      <div id="bar-wait" class="bar-mode hidden">
+        <span class="wait-dots"></span>
+        <span id="wait-text"></span>
+      </div>
+
+      <!-- 一手结束 -->
+      <div id="bar-end" class="bar-mode hidden">
+        <div id="end-summary"></div>
+        <div class="end-buttons">
+          <button id="btn-show" class="btn btn-ghost hidden" type="button">秀出手牌</button>
+          <button id="btn-rebuy" class="btn btn-call hidden">重新买入</button>
+          <button id="btn-next" class="btn btn-gold">准备</button>
+        </div>
+      </div>
+
+      <!-- 等待开局 -->
+      <div id="bar-lobby" class="bar-mode hidden">
+        <div class="lobby-cfg hidden" id="lobby-cfg">
+          <label for="cfg-blinds">盲注</label>
+          <select id="cfg-blinds">
+            <option value="5/10">5 / 10</option>
+            <option value="10/20">10 / 20</option>
+            <option value="25/50">25 / 50</option>
+            <option value="50/100">50 / 100</option>
+          </select>
+        </div>
+        <div id="lobby-hint"></div>
+        <button id="btn-start" class="btn btn-gold btn-big">开始游戏</button>
+      </div>
+    </div>
+
+    <aside id="panel">
+      <div class="panel-head">
+        <span>牌局记录</span>
+        <span class="panel-sub" id="panel-sub"></span>
+      </div>
+      <div id="log-list"></div>
+      <form id="chat-form" autocomplete="off">
+        <input id="chat-input" type="text" maxlength="120" placeholder="和大家说点什么…">
+        <button type="submit">发送</button>
+      </form>
+    </aside>
+  </section>
+
+  <!-- ================= 创建房间弹窗 ================= -->
+  <div id="create-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
+    <div class="modal-card lobby-dialog">
+      <div class="modal-head">
+        <div class="modal-title" id="create-modal-title">创建房间</div>
+        <div class="modal-actions">
+          <button id="btn-create-close" class="icon-btn ghost" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="lobby-dialog-body">
+        <p class="lobby-dialog-desc">选好盲注和初始筹码后创建房间。房间码会显示在牌桌顶栏，点「复制链接」发给朋友即可加入。</p>
+        <div class="field-row">
+          <div class="field mini">
+            <label for="sel-blinds">盲注</label>
+            <select id="sel-blinds">
+              <option value="5/10">5 / 10</option>
+              <option value="10/20" selected>10 / 20</option>
+              <option value="25/50">25 / 50</option>
+              <option value="50/100">50 / 100</option>
+            </select>
+          </div>
+          <div class="field mini">
+            <label for="sel-chips">初始筹码</label>
+            <select id="sel-chips">
+              <option value="1000" selected>1,000</option>
+              <option value="2000">2,000</option>
+              <option value="5000">5,000</option>
+            </select>
+          </div>
+        </div>
+        <div class="lobby-dialog-foot">
+          <button id="btn-create-cancel" class="btn btn-ghost" type="button">取消</button>
+          <button id="btn-create" class="btn btn-gold" type="button">创建房间</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 加入房间弹窗 ================= -->
+  <div id="join-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="join-modal-title">
+    <div class="modal-card lobby-dialog">
+      <div class="modal-head">
+        <div class="modal-title" id="join-modal-title">加入房间</div>
+        <div class="modal-actions">
+          <button id="btn-join-close" class="icon-btn ghost" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="lobby-dialog-body">
+        <p class="lobby-dialog-desc">输入房主发给你的 4 位房间码，加入朋友的牌桌。</p>
+        <div class="field">
+          <label for="room-code">房间码</label>
+          <input id="room-code" type="text" maxlength="4" placeholder="4 位房间码" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="lobby-dialog-foot">
+          <button id="btn-join-cancel" class="btn btn-ghost" type="button">取消</button>
+          <button id="btn-join" class="btn btn-blue" type="button">加入房间</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 游戏规则 ================= -->
+  <div id="rules-modal" class="modal hidden">
+    <div class="modal-card rules-card">
+      <div class="modal-head">
+        <div class="modal-title" id="rules-modal-title">德州扑克 · 游戏规则</div>
+        <div class="modal-actions">
+          <span class="rules-tag">2–9 人 · 纯娱乐</span>
+          <button id="btn-rules-close" class="icon-btn ghost" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="rules-body">
+        <section class="rule-sec">
+          <h3>一、基本玩法</h3>
+          <ul>
+            <li>每桌 2–9 人。开局每人先发 <b>2 张底牌</b>，只有本人能看见。</li>
+            <li>桌面依次发出 <b>5 张公共牌</b>，所有玩家共用。</li>
+            <li>用 2 张底牌和 5 张公共牌中的任意 <b>5 张</b> 组成最大牌型，牌大者赢得底池。</li>
+            <li>牌型相同比点数，点数仍相同则平分底池（余数按庄家后顺序依次多分 1 枚筹码）。</li>
+          </ul>
+        </section>
+
+        <section class="rule-sec">
+          <h3>二、牌型大小（从大到小）</h3>
+          <table class="rank-table">
+            <tbody>
+              <tr><td class="rk">1</td><td class="rn">皇家同花顺</td><td class="rd">A K Q J 10，五张同一花色</td><td class="re">A♠ K♠ Q♠ J♠ 10♠</td></tr>
+              <tr><td class="rk">2</td><td class="rn">同花顺</td><td class="rd">五张连续点数且同一花色</td><td class="re">9♥ 8♥ 7♥ 6♥ 5♥</td></tr>
+              <tr><td class="rk">3</td><td class="rn">四条</td><td class="rd">四张相同点数 + 一张散牌</td><td class="re">Q♣ Q♦ Q♥ Q♠ 7♣</td></tr>
+              <tr><td class="rk">4</td><td class="rn">葫芦</td><td class="rd">三条 + 一对</td><td class="re">8♠ 8♥ 8♦ K♣ K♠</td></tr>
+              <tr><td class="rk">5</td><td class="rn">同花</td><td class="rd">五张同一花色，不连续</td><td class="re">A♦ J♦ 8♦ 5♦ 2♦</td></tr>
+              <tr><td class="rk">6</td><td class="rn">顺子</td><td class="rd">五张连续点数，花色不同（A 可作最小）</td><td class="re">10♣ 9♦ 8♠ 7♥ 6♣</td></tr>
+              <tr><td class="rk">7</td><td class="rn">三条</td><td class="rd">三张相同点数 + 两张散牌</td><td class="re">7♠ 7♥ 7♦ A♣ 4♦</td></tr>
+              <tr><td class="rk">8</td><td class="rn">两对</td><td class="rd">两个对子 + 一张散牌</td><td class="re">J♠ J♥ 4♣ 4♦ A♠</td></tr>
+              <tr><td class="rk">9</td><td class="rn">一对</td><td class="rd">两张相同点数 + 三张散牌</td><td class="re">10♣ 10♦ A♠ 7♥ 3♣</td></tr>
+              <tr><td class="rk">10</td><td class="rn">高牌</td><td class="rd">以上都没有，比最大单张</td><td class="re">A♠ Q♦ 9♣ 6♥ 3♠</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="rule-sec">
+          <h3>三、盲注与庄家（D）</h3>
+          <ul>
+            <li>每手开始前，庄家左侧的玩家下 <b>小盲</b>，再左侧的玩家下 <b>大盲</b>（金额由房主创建房间时设定）。</li>
+            <li>每手结束后，庄家按钮按座位顺序移到下一位参与玩家。</li>
+            <li>两人单挑：庄家下小盲，翻牌前先行动；翻牌、转牌、河牌由大盲先行动。</li>
+            <li>三人及以上：翻牌前由大盲左侧玩家先行动；翻牌后每一轮都由庄家左侧最近的玩家先行动。</li>
+          </ul>
+        </section>
+
+        <section class="rule-sec">
+          <h3>四、下注流程与操作</h3>
+          <ul>
+            <li>一手牌分四轮：<b>翻牌前</b>（2 张底牌）→ <b>翻牌</b>（3 张公共牌）→ <b>转牌</b>（第 4 张）→ <b>河牌</b>（第 5 张）→ 摊牌。</li>
+            <li><b>弃牌</b>：放弃本手牌，已经投入的筹码不退回。</li>
+            <li><b>过牌</b>：本轮无人下注时可以不出筹码，把行动交给下一位。</li>
+            <li><b>跟注</b>：补足与当前最大下注的差额；筹码不足时自动变为全下。</li>
+            <li><b>加注</b>：最低加注到「当前最大下注 + 上一次完整加注额」（首次加注至少加一个大盲）；也可以直接全下。</li>
+            <li>其他人都弃牌后，剩下的一人直接赢得底池、无需亮牌；进入摊牌则亮出底牌比大小。</li>
+          </ul>
+        </section>
+
+        <section class="rule-sec">
+          <h3>五、全下与边池</h3>
+          <ul>
+            <li>筹码不足时可以 <b>全下</b>，之后本手不再行动，但仍有资格争夺自己参与的那部分底池。</li>
+            <li>各家投入不同时，超出部分形成 <b>边池</b>，只在相应玩家之间比牌；主池和每个边池分别结算给最大牌型者。</li>
+          </ul>
+        </section>
+
+        <section class="rule-sec">
+          <h3>六、超时、加时卡与下一手</h3>
+          <ul>
+            <li>每次行动限时 <b>30 秒</b>；超时后无需跟注会自动过牌，需要跟注则自动弃牌。</li>
+            <li>每位玩家每手牌有 <b>5 张加时卡</b>：轮到自己行动时可点「加时卡」，每张把本回合截止时间延长 <b>1 分钟</b>，仅本回合有效；每手开始重新发满 5 张，不能转给他人。</li>
+            <li>每手牌结束后倒计时 <b>30 秒</b>。所有在线且有筹码的玩家都点「准备」后立即开始下一手；若倒计时结束仍未全员准备，则自动开始下一手。</li>
+            <li>每手结束后每位玩家都可以选择「秀出手牌」公开自己的底牌（摊牌阶段进入摊牌的玩家会自动亮牌）。</li>
+            <li>掉线或退出房间的玩家本手视为 <b>弃牌</b>（已全下则等本手结算后再离开）。</li>
+            <li>筹码输光后可以点「重新买入」回到初始筹码（仅在自己筹码为 0 时可用），买入后再点「准备」。</li>
+          </ul>
+        </section>
+
+        <section class="rule-sec">
+          <h3>七、房主、账号与房间</h3>
+          <ul>
+            <li>所有玩家都需要先提交 <b>账号与密码申请</b>，由房主审核通过后才能登录进入房间；账号只保存在房主的服务器上。</li>
+            <li>账号申请列表和通过/拒绝操作 <b>只在房主本机的应用/页面显示</b>，其他设备无权查看和审核。</li>
+            <li>服务器只运行在房主电脑上：<b>同一 Wi-Fi（局域网）内登录后的账号都可以创建自己的房间</b>；通过公网链接访问的玩家只能加入已有房间，不能创建房间。</li>
+            <li>创建房间的人成为房主；房主离开后由下一位玩家接任。房主可以在等待阶段调整盲注、开始游戏；牌局进行中不能修改盲注。</li>
+            <li>房主可以把其他玩家移出房间：点击对方座位右上角的「×」并确认；离线占座的玩家同样可以移出。被移出者若正在牌局中，本手视为弃牌，结算后离座。</li>
+          </ul>
+        </section>
+
+      </div>
+    </div>
+  </div>
+
+  <button id="btn-back-local" class="back-local hidden" type="button">← 返回本机大厅</button>
+  <div id="conn-banner" class="hidden">连接已断开，正在重连…</div>
+  <div id="toast"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

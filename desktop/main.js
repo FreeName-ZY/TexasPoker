@@ -1,0 +1,263 @@
+'use strict';
+
+/**
+ * 桌面应用入口：内嵌牌局服务器 + 原生窗口（Windows / macOS / Linux）。
+ * 大厅里的「公网联机」由内嵌服务器负责（Cloudflare 隧道优先，SSH 备用通道兜底）。
+ */
+
+const { app, BrowserWindow, dialog, shell, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { loadAppConfig } = require('../lib/appConfig');
+
+// 可配置的应用名称：打包后优先读 exe 同目录的 poker.config.json，其次读随应用打包的默认配置
+const appConfig = loadAppConfig({
+  baseDir: app.isPackaged ? path.dirname(process.execPath) : path.join(__dirname, '..'),
+});
+const APP_TITLE = appConfig.appName || '德州扑克';
+
+// 固定英文数据目录，避免中文应用名导致的路径问题（POKER_USERDATA_DIR 仅用于测试隔离）
+app.setName(APP_TITLE);
+try {
+  app.setPath('userData', process.env.POKER_USERDATA_DIR || path.join(app.getPath('appData'), 'TexasPoker'));
+} catch (_) { /* ignore */ }
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  afterLock();
+}
+
+function logLine(msg) {
+  try {
+    const dir = app.getPath('userData');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'app.log'), '[' + new Date().toISOString() + '] ' + msg + '\n');
+  } catch (_) { /* ignore */ }
+}
+
+process.on('uncaughtException', (err) => {
+  const detail = err && err.stack ? err.stack : String(err);
+  logLine('uncaughtException: ' + detail);
+  try {
+    dialog.showErrorBox(APP_TITLE, '程序启动或运行时遇到错误：\n' + (err && err.message ? err.message : detail));
+  } catch (_) { /* ignore */ }
+  app.exit(1);
+});
+process.on('unhandledRejection', (err) => {
+  logLine('unhandledRejection: ' + (err && err.stack ? err.stack : String(err)));
+});
+
+function afterLock() {
+  const { createPokerServer } = require('../server');
+
+  let mainWindow = null;
+  let pokerServer = null;
+  let serverPort = 0;
+  let localUrl = '';
+  let localOrigin = '';
+
+  /** 是否为本机内嵌服务器地址 */
+  function isLocalUrl(url) {
+    try { return new URL(url).origin === localOrigin; } catch (_) { return false; }
+  }
+
+  /**
+   * 解析用户粘贴的内容（可能是纯链接、带文字的分享消息、或省略协议的地址）为可访问的 http/https 地址
+   */
+  function normalizeRemoteUrl(raw) {
+    let s = String(raw == null ? '' : raw).trim();
+    if (!s) return { error: '请先粘贴朋友发来的邀请链接' };
+    // 分享文案里常带有前后文字：优先取出其中第一个链接
+    const m = s.match(/https?:\/\/[^\s，,。；;）)】\]"'<>]+/i);
+    if (m) s = m[0];
+    else s = s.replace(/^[<'"]+|[>'"，,。；;]+$/g, '').trim();
+    if (!s) return { error: '链接为空，请重新粘贴' };
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+      // 没写协议：本机/IP/带端口的地址走 http，其余（域名）走 https
+      if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/|$)/i.test(s) || /^[^\s/:]+:\d+(\/|$)/.test(s)) s = 'http://' + s;
+      else s = 'https://' + s;
+    }
+    let u;
+    try { u = new URL(s); } catch (_) { return { error: '链接格式不正确，请检查后重试' }; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: '只支持 http/https 链接' };
+    return { url: u.toString() };
+  }
+
+  function navigateLocal() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.loadURL(localUrl).catch(() => { /* ignore */ });
+  }
+
+  // 本机内嵌服务器的地址（页面加载时 preload 会同步读取）
+  ipcMain.on('desktop:info', (e) => {
+    e.returnValue = { localUrl: localUrl || '' };
+  });
+
+  // 远程页面 → 返回本机大厅（保留本机服务器，不退出应用）
+  ipcMain.on('desktop:go-local', () => {
+    navigateLocal();
+  });
+
+  // 本机大厅 → 粘贴邀请链接，连接朋友的服务器
+  ipcMain.handle('desktop:open-remote', async (_e, raw) => {
+    const parsed = normalizeRemoteUrl(raw);
+    if (parsed.error) return { ok: false, error: parsed.error };
+    const target = parsed.url;
+    if (isLocalUrl(target)) {
+      navigateLocal();
+      return { ok: true, url: localUrl };
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '窗口不可用' };
+    logLine('join remote: ' + target);
+    mainWindow.loadURL(target).catch(() => { /* 失败会走 did-fail-load 兜底 */ });
+    return { ok: true, url: target };
+  });
+
+  function resolveBundledCloudflared() {
+    if (!app.isPackaged) return undefined;
+    const candidates = [
+      path.join(process.resourcesPath, 'bin', 'cloudflared.exe'),
+      path.join(process.resourcesPath, 'cloudflared.exe'),
+    ];
+    return candidates.find((p) => fs.existsSync(p));
+  }
+
+  /**
+   * 是否运行在房主本人的电脑上：
+   *  - 源码运行（npm run app）仅房主开发机可用 → 房主模式
+   *  - 打包后的应用：只有本机用户数据目录存在 host.key（由 npm run host-key 生成，不会随 exe 拷贝）才启用服务器/建房
+   *  - 普通朋友的电脑上默认是「加入端」：不提供服务器建房与账号审核，只能粘贴房主的邀请链接加入
+   */
+  function isHostMachine() {
+    if (process.env.POKER_CLIENT_ONLY === '1') return false;
+    if (process.env.POKER_HOST === '1') return true;
+    if (!app.isPackaged) return true;
+    try {
+      return fs.existsSync(path.join(app.getPath('userData'), 'host.key'));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function startServer() {
+    const hostMode = isHostMachine();
+    logLine('startServer hostMode=' + hostMode + ' packaged=' + app.isPackaged);
+    pokerServer = createPokerServer({
+      appMode: true,
+      hostMode,
+      dataDir: app.getPath('userData'),
+      cloudflaredPath: hostMode ? resolveBundledCloudflared() : undefined,
+      appConfig,
+    });
+    const wanted = Number(process.env.PORT) || 3000;
+    try {
+      const info = await pokerServer.listen(wanted);
+      serverPort = info.port;
+      localUrl = 'http://127.0.0.1:' + serverPort + '/';
+      localOrigin = new URL(localUrl).origin;
+    } catch (err) {
+      dialog.showErrorBox(APP_TITLE, '本地牌局服务启动失败：' + (err && err.message ? err.message : err));
+      app.quit();
+      return false;
+    }
+    return true;
+  }
+
+  function createWindow() {
+    mainWindow = new BrowserWindow({
+      width: 1360,
+      height: 860,
+      minWidth: 1000,
+      minHeight: 660,
+      title: appConfig.windowTitle || APP_TITLE,
+      backgroundColor: '#0a1f18',
+      autoHideMenuBar: true,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+    mainWindow.once('ready-to-show', () => { mainWindow.show(); });
+    mainWindow.loadURL(localUrl);
+
+    // F11 切换全屏 / Esc 退出全屏（牌桌更沉浸）
+    mainWindow.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return;
+      if (input.key === 'F11') {
+        event.preventDefault();
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+      } else if (input.key === 'Escape' && mainWindow.isFullScreen()) {
+        event.preventDefault();
+        mainWindow.setFullScreen(false);
+      }
+    });
+
+    // 外部链接交给系统浏览器
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+
+    // 只允许停留在本机大厅或当前远程服务器的同源页面；其他跳转交给系统浏览器
+    mainWindow.webContents.on('will-navigate', (e, url) => {
+      if (isLocalUrl(url)) return;
+      try {
+        const cur = mainWindow.webContents.getURL();
+        if (cur && new URL(url).origin === new URL(cur).origin) return;
+      } catch (_) { /* ignore */ }
+      e.preventDefault();
+      if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    });
+
+    // 远程地址打不开（链接过期、对方关闭、断网等）：自动退回本机大厅并提示原因
+    mainWindow.webContents.on('did-fail-load', (_e, code, desc, failedUrl, isMainFrame) => {
+      if (!isMainFrame || code === -3) return; // -3: 被新的导航取消，忽略
+      if (!failedUrl || isLocalUrl(failedUrl)) return;
+      logLine('remote load failed: ' + code + ' ' + desc + ' ' + failedUrl);
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      navigateLocal();
+      dialog.showMessageBox(mainWindow, {
+        type: 'warning',
+        title: APP_TITLE,
+        message: '无法连接到对方的牌局服务器',
+        detail: '链接：' + failedUrl + '\n原因：' + desc + '（' + code + '）\n\n请确认朋友已经开启公网联机、仍在房间里，或让对方重新发一次最新链接。',
+        buttons: ['知道了'],
+      }).catch(() => { /* ignore */ });
+    });
+    mainWindow.on('closed', () => { mainWindow = null; });
+  }
+
+  app.whenReady().then(async () => {
+    if (process.platform === 'win32') app.setAppUserModelId('com.texaspoker.desktop');
+    if (await startServer()) createWindow();
+  });
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0 && serverPort) createWindow();
+  });
+
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+
+  app.on('before-quit', () => {
+    if (pokerServer) {
+      try { pokerServer.close(); } catch (_) { /* ignore */ }
+      pokerServer = null;
+    }
+  });
+}

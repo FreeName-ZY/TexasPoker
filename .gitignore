@@ -1,0 +1,23 @@
+# 依赖与构建产物（不进仓库，克隆后 npm install / npm run dist 重新生成）
+node_modules/
+dist/
+.dist-old/
+*.zip
+
+# 公网隧道二进制（53MB，克隆后需自行放入 bin/cloudflared.exe）
+bin/cloudflared.exe
+
+# 运行时数据：账号库、会话、牌局历史（含真实用户与对局数据，勿公开）
+data/
+
+# 本地工具记录与内部上下文备忘
+.workbuddy/
+context.md
+
+# 日志与系统保留名文件
+*.log
+NUL
+
+# 系统文件
+.DS_Store
+Thumbs.db
