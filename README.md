@@ -91,6 +91,44 @@ dist\牌局历史-win32-x64\牌局历史.exe    # 牌局历史查看器（独立
 > 提示：免费公网地址（Cloudflare / Serveo / localhost.run）是临时租用的，新地址会在重连后更换，只适合约局开黑；Tailscale Funnel 地址固定但同样在关闭通道后失效。所有通道关闭后公网地址立即无法访问。
 > 本机出口 IP 被 Cloudflare 限流时，看到「Serveo 临时通道」或「localhost.run 备用通道」说明兜底生效了，不影响正常游戏。
 
+### 内置语音（实时连麦）
+
+进入牌桌（已入座）后，顶栏会出现「语音」按钮：
+
+1. 点击「语音」并允许麦克风即可加入；其他已加入语音的玩家会自动两两建立点对点连接（WebRTC 网状），不需要房主操作。
+2. 加入后按钮变绿；再次点击打开语音菜单，可「静音 / 开麦」或「退出语音」。座位头像旁的小圆点表示语音状态：绿色 = 在语音中，亮绿光圈 = 正在说话，金色斜线 = 已静音。菜单标题右侧会显示当前模式（「P2P 直连」或「直连 · TURN 兜底」）与「已连接 X / Y 人」。
+3. **只有安全页面才有麦克风权限**：`https://` 公网链接、桌面应用，以及本机 `http://localhost:3000`。**同一 Wi-Fi 的 `http://192.168.x.x:3000` 入口不提供语音**（浏览器禁止非 HTTPS 页面采集麦克风），此时顶栏不显示「语音」按钮；同一 Wi-Fi 想用语音请改用桌面应用，或由房主开启公网联机后用 HTTPS 链接进入（朋友也可以用自己的桌面应用「加入异地牌局」连房主的公网链接）。
+4. 语音音频在玩家设备之间直接传输；房主的服务器只转发建立连接用的信令，**不录制、不保存**，也不进入牌局历史。断线重连回座后，若你仍在语音意愿中会自动重新加入；离开房间、被移出或退出语音会立即停止并释放麦克风。
+5. 桌面应用只放行麦克风（音频）权限，摄像头一律拒绝；网页版若浏览器之前拒绝过麦克风，点地址栏左侧图标把「麦克风」改为允许即可。
+
+**语音连不上 / 部分玩家听不到？** 默认只用公共 STUN 打洞，大多数家庭宽带可以直连；少数网络（公司网/校园网禁 UDP、对称 NAT 等）打洞失败时，语音菜单会提示「部分玩家直连失败，可继续文字聊天」，此时配置 TURN 中继即可（任选一种，改完重启服务器/应用生效）：
+
+- 在 `poker.config.json` 里加 `voice.turn`（静态 TURN 凭据；网页版/源码版改项目根目录，打包桌面应用改 exe 同目录的 `poker.config.json`）：
+
+```json
+{
+  "voice": {
+    "turn": [
+      {
+        "urls": ["turn:你的TURN服务器:3478?transport=udp", "turn:你的TURN服务器:3478?transport=tcp", "turns:你的TURN服务器:5349?transport=tcp"],
+        "username": "用户名",
+        "credential": "密码"
+      }
+    ]
+  }
+}
+```
+
+- 或在 [Cloudflare Realtime TURN](https://developers.cloudflare.com/realtime/turn/) 创建 TURN Key，把 `keyId` 和 `apiToken` 填进 `voice.cloudflare`：服务端会按 24 小时有效期自动签发并在过期前刷新，签发失败时自动降级为只用 STUN：
+
+```json
+{ "voice": { "cloudflare": { "keyId": "...", "apiToken": "..." } } }
+```
+
+- 也可用环境变量（优先级高于配置文件，适合部署/临时测试）：`POKER_TURN_URLS`（逗号分隔）+ `POKER_TURN_USERNAME` + `POKER_TURN_CREDENTIAL`；`POKER_CF_TURN_KEY_ID` + `POKER_CF_TURN_TOKEN`；`POKER_STUN_URLS` 覆盖默认 STUN（默认 `stun.l.google.com:19302`、`stun1.l.google.com:19302`、`stun.cloudflare.com:3478`）；`POKER_VOICE_NO_STUN=1` 不返回任何 ICE 服务器（仅测试）。
+- 配置了任一 TURN 后，语音菜单模式会显示「直连 · TURN 兜底」。公共免费 TURN（如 openrelay）已实测失效，所以程序不内置公共 TURN 凭据，需要时请填自己的。
+- 浏览器/系统层面也要允许麦克风：Windows「设置 → 隐私和安全性 → 麦克风」允许桌面应用访问；确认没有其他程序独占麦克风。
+
 ### 查看牌局历史：独立的「牌局历史.exe」
 
 游戏页面里不再放历史入口（顶栏和大厅的入口都改成了「规则」）。每手牌打完后，完整记录自动保存在房主电脑上：
@@ -144,7 +182,8 @@ npm start
 - 刷新页面或断网重连会**自动回到原座位**（登录凭证存在浏览器 localStorage，重连时先重新认证并自动 `resume`）。
 - **账号登录**：页面大厅左侧是登录/申请账号表单，登录后右上角显示昵称与「退出登录」；未登录时不能创建/加入房间。同一 Wi-Fi（局域网）内登录后的账号都可以创建房间，公网访客只能加入；房主本机额外显示「账号申请审核」面板（仅本机可见）。
 - 右侧「记录」面板可以看牌局流水、和桌上的人聊天；手机端从顶部「记录」按钮展开。
-- 牌桌顶栏的「规则」按钮、大厅底部的「查看游戏规则」都可以随时打开游戏规则弹窗：牌型大小对照表（10 种牌型与示例）、盲注与庄家轮转、下注流程与最小加注、全下与边池、超时托管与加时卡、下一手与准备、房主与账号等。
+- 牌桌顶栏的「规则」按钮、大厅底部的「查看游戏规则」都可以随时打开游戏规则弹窗：牌型大小对照表（10 种牌型与示例）、盲注与庄家轮转、下注流程与最小加注、全下与边池、超时托管与加时卡、下一手与准备、房主与账号、语音聊天等。
+- **语音聊天**：安全页面（HTTPS 公网 / 桌面应用 / 本机 localhost）入座后顶栏有「语音」按钮，点击允许麦克风即可与桌上其他开启语音的玩家实时连麦；支持静音、退出、说话高亮，不录制不写历史。同一 Wi-Fi 的 HTTP 局域网入口不提供语音，TURN 配置见上文「内置语音（实时连麦）」。
 - **牌局历史**：每打完一手，完整记录（公共牌、亮牌者的底牌、逐街行动、底池、盈亏）会自动保存到本机；在本机运行独立的 **「牌局历史.exe」** 查看、复盘和导出（详见上文）。已弃牌玩家的底牌不会入档。
 - **房主移出玩家**：房主在自己座位以外的每个座位上会看到一个小「×」，点击确认即可把对方移出房间（**离线仍占座的玩家同样可以移出**）。牌局进行中被移出者视为弃牌，本手结算后移除。
 
@@ -188,27 +227,29 @@ npm run dist         # 同时输出：
 | 牌局历史存放位置 | 浏览器版：项目下 `data/history/`（可用环境变量 `POKER_DATA_DIR` 改）；桌面应用：`%APPDATA%\TexasPoker\history\`（每场次一个 `.jsonl`） |
 | 查看器自定义目录 | 查看器内「添加文件夹」/ 拖入文件夹 / `--dir=` 参数；自定义目录记录在 `%APPDATA%\TexasPokerHistory\config.json` |
 | 公网通道超时 / 优先级 | `lib/tunnel.js` 的 `TunnelManager.start()`、`CF_ASSETS`、`TAILSCALE_HTTPS_PORTS` |
+| 语音 ICE（STUN / TURN） | `poker.config.json` 的 `voice` 字段（`stun` / `turn` / `cloudflare`），或环境变量 `POKER_STUN_URLS`、`POKER_TURN_URLS`+`POKER_TURN_USERNAME`+`POKER_TURN_CREDENTIAL`、`POKER_CF_TURN_KEY_ID`+`POKER_CF_TURN_TOKEN`；默认只用公共 STUN，无需配置 |
 | 可选的盲注 / 初始筹码档位 | `public/index.html` 里 `#sel-blinds`、`#sel-chips` |
 
 ## 项目结构
 
 ```
-server.js            HTTP 静态服务 + 账号接口/审核 + WebSocket 房间管理 + 公网通道接口（可被桌面应用内嵌；支持 hostMode:false 加入端模式）
+server.js            HTTP 静态服务 + 账号接口/审核 + WebSocket 房间管理 + 公网通道接口 + 语音信令（可被桌面应用内嵌；支持 hostMode:false 加入端模式）
 lib/poker.js         牌堆与牌型评估（7 选 5 取最优）
 lib/room.js          单房间牌局引擎（盲注、下注轮、全下边池、摊牌结算、超时托管、加时卡、准备下一手、秀牌、手牌记录、踢人、视图生成）
 lib/accountStore.js  账号存储与审核（scrypt 加盐哈希、待审核/通过/拒绝、登录令牌、密码不落明文）
-lib/appConfig.js     界面名称配置读取（poker.config.json：appName / windowTitle / lobbyTitle / lobbySubtitle）
+lib/appConfig.js     界面名称配置读取（poker.config.json：appName / windowTitle / lobbyTitle / lobbySubtitle / voice）
 poker.config.json    界面名称配置文件（桌面打包后也会复制一份到 exe 同目录）
 lib/historyStore.js  牌局历史 JSONL 读写（服务端与历史查看器共用）
 lib/tunnel.js        公网隧道管理器：Tailscale Funnel → Cloudflare → Serveo → localhost.run 顺序回退，断线自动重连
-desktop/main.js      Electron 主进程：启动内嵌服务器并打开游戏窗口；按 host.key 决定房主模式/加入端模式
+lib/voiceIce.js      语音 ICE 配置：默认公共 STUN；静态 TURN / Cloudflare Realtime TURN 自动签发（失败回退 STUN）
+desktop/main.js      Electron 主进程：启动内嵌服务器并打开游戏窗口；按 host.key 决定房主模式/加入端模式；只放行麦克风权限
 desktop/preload.js   桌面窗口桥接（isDesktop、localUrl、openRemote、goLocal）
 desktop/history.js   牌局历史查看器的 Electron 主进程（搜索记录目录、选择文件夹、保存导出）
 desktop/history.html / history-viewer.js / history-viewer.css / history-preload.js
                      牌局历史查看器界面（场次列表、汇总、手牌明细、导出）
-public/index.html    页面结构（登录/申请账号、账号审核面板、大厅 + 牌桌 + 规则弹窗）
-public/style.css     牌桌、纸牌、座位、操作栏、牌力提示、加时卡/准备/秀牌按钮、账号与审核面板、规则弹窗与移动端适配
-public/app.js        前端逻辑（登录认证与重连、账号审核轮询、公网联机开关、椭圆座位布局、牌面渲染、牌力提示、音效、加注面板、加时卡、准备、秀牌、规则弹窗）
+public/index.html    页面结构（登录/申请账号、账号审核面板、大厅 + 牌桌 + 规则弹窗 + 语音按钮/菜单）
+public/style.css     牌桌、纸牌、座位、操作栏、牌力提示、加时卡/准备/秀牌按钮、账号与审核面板、语音菜单与座位语音徽标、规则弹窗与移动端适配
+public/app.js        前端逻辑（登录认证与重连、账号审核轮询、公网联机开关、椭圆座位布局、牌面渲染、牌力提示、音效、WebRTC 语音连麦、加注面板、加时卡、准备、秀牌、规则弹窗）
 build/               应用图标（icon.png / icon.ico）
 bin/                 cloudflared.exe（随桌面应用一起分发）
 scripts/             自动化测试与无头浏览器界面实测脚本
@@ -221,11 +262,14 @@ npm test              # 引擎随机压力测试（约 3000 手牌，校验筹�
                       # + 新玩法与账号测试（加时卡、30s 下一手、全员准备、秀牌、账号申请审核、仅房主本机建房）
                       # + 端到端协议测试（真实启动服务器，模拟 3 名玩家全流程，含登录、加时卡重发、准备下一手）
                       # + 功能测试（牌局历史记录/落盘/接口、房主踢人、筹码守恒）
+                      # + 语音测试（STUN/TURN 配置规整与环境变量、/api/info.voice、语音成员广播、rtc_signal 单播/校验、静音/退出/断线/踢人清理）
                       # + Tailscale Funnel 通道离线测试（假 tailscale CLI，不需要外网）
 npm run test:gameplay # 只跑加时卡/准备/秀牌/账号审核/加入端限制/界面名称配置读取测试
 npm run host-key      # 在本机写入 %APPDATA%\TexasPoker\host.key（标记本机为房主模式）
 npm run test:features # 只跑牌局历史（含仅本机可访问校验）+ 踢人功能测试
-npm run ui-features   # 无头 Chrome 实测：规则弹窗（牌型表/7 章/滚动/Esc，不含联机与记录）+ 房主点击 × 移出玩家
+npm run test:voice    # 只跑语音测试（临时数据目录，不需外网与浏览器）
+npm run ui-features   # 无头 Chrome 实测：规则弹窗（牌型表/8 章/滚动/Esc，含语音章节）+ 房主点击 × 移出玩家
+npm run ui-voice      # 无头 Chrome 假麦克风双端实测：语音按钮仅安全页面显示、加入/互连/静音同步/退出/重连、局域网 HTTP 不显示语音
 npm run ui-gameplay   # 无头 Chrome 实测：自定义 poker.config.json 界面名称生效、房主审核账号、加时卡 ×5 且 30s→90s、弃牌者秀牌、全员准备立即下一手
 npm run test:viewer   # 实测打包后的「牌局历史.exe」：场次列表、手牌展开、汇总、添加/移除记录目录
 npm run test:public   # 公网联调（需外网）：开启公网通道，从公网地址访问 HTTP/WebSocket 打一手牌
@@ -250,4 +294,6 @@ npm run ui-app        # 启动打包后的 exe，检查房主模式界面与公�
 - **历史查看器里显示「还没有牌局记录」**：先确认记录保存在哪一侧——桌面版在 `%APPDATA%\TexasPoker\history`，网页版在项目 `data\history`。查看器左侧会列出它查找的所有目录和状态（有记录 / 尚未生成）；记录在别处就点「添加文件夹」选那个目录。记录只有从本功能上线后打完的手牌才有，之前的牌局无法补录。
 - **别人打开页面只看到登录/申请，看不到创建房间 / 审核 / 公网面板**：公网访客（`remote:true`）只能申请账号、等房主通过后登录加入房间；同一 Wi-Fi 局域网内的玩家登录后会看到「创建房间」和「加入房间」，但看不到账号审核和公网开关（仅房主本机 `isHost:true` 显示）。朋友的 `.exe` 若是从你这里整包拷走的，注意不要同时拷走 `%APPDATA%\TexasPoker\host.key`（正常拷贝程序文件夹不会带它）。
 - **注册后登录提示「等待房主审核」**：请房主在他电脑的大厅「账号申请审核」面板里点「通过」；审核面板每 2.5 秒自动刷新，本机注册的账号自动通过。
-- **安全**：账号密码加盐哈希存储在房主电脑上，接口不返回盐和哈希；公网访客只拿到牌局页面和必要的状态数据，看不到他人的底牌；牌局进行中服务端不会下发未摊牌玩家的底牌；历史查询接口 `/api/history/*`、账号列表/审核接口、公网通道开关仅房主本机可访问，公网/局域网他人 403；公网访客无法创建房间，加入端应用也不能创建房间或开启公网通道。
+- **看不到「语音」按钮 / 点了提示不支持语音**：语音只在安全页面、且登录并入座后显示——请用 `https://` 公网链接、桌面应用，或本机 `http://localhost:3000`；同一 Wi-Fi 的 `http://192.168.x.x:3000` 按设计不提供语音（浏览器禁止 HTTP 页面用麦克风）。若浏览器或系统之前拒绝过麦克风，到地址栏左侧图标 / 系统隐私设置里改为允许。
+- **语音菜单显示「部分玩家直连失败」或互相听不到**：默认只有公共 STUN，对称 NAT 或禁 UDP 的网络打不通需要 TURN 中继；按上文「内置语音（实时连麦）」在 `poker.config.json` 的 `voice` 或环境变量里配置 TURN（静态凭据或 Cloudflare TURN），重启后菜单模式会变成「直连 · TURN 兜底」。语音不录制、不存盘、不进牌局历史；连不上不影响文字聊天与打牌。
+- **安全**：账号密码加盐哈希存储在房主电脑上，接口不返回盐和哈希；公网访客只拿到牌局页面和必要的状态数据，看不到他人的底牌；牌局进行中服务端不会下发未摊牌玩家的底牌；历史查询接口 `/api/history/*`、账号列表/审核接口、公网通道开关仅房主本机可访问，公网/局域网他人 403；公网访客无法创建房间，加入端应用也不能创建房间或开启公网通道；桌面应用只放行麦克风权限（拒绝摄像头），语音信令会校验同房间且双方都在语音中。

@@ -413,6 +413,7 @@
 
     ws.onclose = function () {
       ws = null;
+      suspendVoiceOnDisconnect(); // 断线先释放麦克风与对端；重连回座后若仍在语音意愿内会自动重新加入
       if (joined || pendingResume) {
         // 已在房间内断线：记住当前座位凭证，重连时必须发 resume 才能回到原座位
         if (!pendingResume && joined && roomId && myId && myToken) {
@@ -449,6 +450,8 @@
         if (msg.state) updateClocks(msg.state);
         enterRoom();
         render();
+        if (vc.desired) startVoice(); // 断线重连回座后自动重新加入语音
+        else updateVoiceUI();
         break;
       }
       case 'state': {
@@ -456,6 +459,14 @@
         actionLock = false;
         updateClocks(state);
         render();
+        break;
+      }
+      case 'voice_state': {
+        handleVoiceState(msg.voice);
+        break;
+      }
+      case 'rtc_signal': {
+        handleVoiceSignal(msg.from, msg.data);
         break;
       }
       case 'error': {
@@ -566,12 +577,14 @@
   }
 
   function leaveToLobby() {
+    stopVoice(false); // 离开房间 / 被移出 / 重连失败：停止语音并释放麦克风
     joined = false;
     pendingResume = null;
     myId = null;
     myToken = null;
     roomId = null;
     sessionStorage.removeItem('poker_session');
+    updateVoiceUI();
     closeAllLobbyModals();
     closeRules();
     clearRoomDom();
@@ -1207,6 +1220,7 @@
     root.innerHTML =
       '<div class="seat-cards"></div>' +
       '<div class="seat-body">' +
+        '<span class="seat-voice" aria-hidden="true"></span>' +
         '<div class="avatar"><span class="av-letter"></span><span class="timer-ring"></span></div>' +
         '<div class="seat-text">' +
           '<div class="seat-name"><span class="nm"></span><i class="host-tag hidden">房主</i></div>' +
@@ -1237,6 +1251,7 @@
       root: root,
       bet: bet,
       kick: kick,
+      voice: root.querySelector('.seat-voice'),
       cards: root.querySelector('.seat-cards'),
       letter: root.querySelector('.av-letter'),
       ring: root.querySelector('.timer-ring'),
@@ -1431,8 +1446,10 @@
         el.root.remove();
         el.bet.remove();
         seatEls.delete(id);
+        vc.speaking.delete(id);
       }
     });
+    refreshSeatVoiceBadges();
   }
 
   /* ==================== 公共牌 ==================== */
@@ -1719,6 +1736,495 @@
     list.scrollTop = list.scrollHeight;
   }
 
+  /* ==================== 语音聊天（WebRTC 网状直连，房主服务器只转发信令） ==================== */
+  // 麦克风只在安全上下文可用：https 公网链接、本机 localhost、桌面应用；http 局域网入口不提供语音
+  let voiceSupported = false;
+  try {
+    voiceSupported = !!(window.isSecureContext && navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === 'function' && window.RTCPeerConnection);
+  } catch (_) { voiceSupported = false; }
+
+  const vc = {
+    desired: false,        // 用户希望保持在语音里（断线重连回座后自动重新加入）
+    active: false,         // 已加入语音（麦克风已获取、已向服务器登记）
+    starting: false,       // 正在请求麦克风权限
+    muted: false,
+    popOpen: false,
+    localStream: null,
+    peers: new Map(),      // peerId -> { pc, audio, initiator, makingOffer, pending, timer, closed, failed }
+    voiceList: [],         // 服务端广播的语音成员 [{ id, muted }]
+    prevIds: new Set(),    // 上一次成员表（识别新加入的语音成员以重置重试计数）
+    retryCount: new Map(), // peerId -> 已重建次数
+    speaking: new Map(),   // playerId -> boolean
+    analysers: new Map(),  // playerId -> { src, analyser, data }
+    audioCtx: null,
+    speakTimer: null,
+  };
+  const VOICE_FALLBACK_ICE = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ];
+
+  function voiceIceServers() {
+    const v = serverInfo && serverInfo.voice;
+    if (v && Array.isArray(v.iceServers) && v.iceServers.length) return v.iceServers;
+    return VOICE_FALLBACK_ICE;
+  }
+
+  function voiceSend(obj) {
+    if (ws && ws.readyState === 1) {
+      try { ws.send(JSON.stringify(obj)); return true; } catch (_) { /* ignore */ }
+    }
+    return false;
+  }
+
+  function voiceConnectedCount() {
+    let n = 0;
+    for (const v of vc.voiceList) {
+      if (v.id === myId) continue;
+      const e = vc.peers.get(v.id);
+      if (e && !e.closed && e.pc && e.pc.connectionState === 'connected') n++;
+    }
+    return n;
+  }
+
+  function voiceStatusText() {
+    if (vc.starting) return '正在请求麦克风权限…';
+    if (!vc.active) return '未加入语音';
+    const others = vc.voiceList.filter((v) => v.id !== myId);
+    if (!others.length) return '已开麦，等待其他人加入语音';
+    const connected = voiceConnectedCount();
+    let text = '已连接 ' + connected + ' / ' + others.length + ' 人';
+    if (connected < others.length) {
+      const failed = others.some((v) => { const e = vc.peers.get(v.id); return e && e.failed; });
+      text += failed ? '（部分玩家直连失败，可继续文字聊天）' : '（正在连接…）';
+    }
+    return text;
+  }
+
+  function renderVoicePop() {
+    const pop = $('voice-pop');
+    if (!pop) return;
+    pop.classList.toggle('hidden', !(vc.popOpen && vc.active));
+    const mode = $('voice-mode');
+    if (mode) {
+      const v = serverInfo && serverInfo.voice;
+      mode.textContent = v ? (v.turn ? '直连 · TURN 兜底' : 'P2P 直连') : '';
+    }
+    const status = $('voice-status');
+    if (status) {
+      const text = voiceStatusText();
+      if (status.textContent !== text) status.textContent = text;
+      status.classList.toggle('warn', /失败/.test(text));
+    }
+    const mb = $('btn-voice-mute');
+    if (mb) {
+      mb.textContent = vc.muted ? '开麦' : '静音';
+      mb.setAttribute('aria-pressed', vc.muted ? 'true' : 'false');
+    }
+  }
+
+  function renderVoiceBtn() {
+    const b = $('btn-voice');
+    if (!b) return;
+    const show = voiceSupported && joined;
+    b.classList.toggle('hidden', !show);
+    b.classList.toggle('on', show && vc.active);
+    b.classList.toggle('muted', show && vc.active && vc.muted);
+    b.disabled = vc.starting;
+    b.setAttribute('aria-pressed', vc.active ? 'true' : 'false');
+    if (!show) vc.popOpen = false;
+    if (show) {
+      if (vc.starting) b.title = '正在连接语音…';
+      else if (!vc.active) b.title = '加入语音聊天（点击后允许麦克风）';
+      else if (vc.muted) b.title = '语音聊天中（已静音），点击打开语音菜单';
+      else b.title = '语音聊天中，点击打开语音菜单（静音 / 退出）';
+    }
+    renderVoicePop();
+  }
+
+  function seatVoiceClass(pid) {
+    const v = vc.voiceList.find((x) => x.id === pid);
+    if (pid === myId) {
+      if (!vc.active) return '';
+      if (vc.muted) return 'muted';
+      return vc.speaking.get(pid) ? 'speaking' : 'on';
+    }
+    if (!v) return '';
+    if (v.muted) return 'muted';
+    return vc.speaking.get(pid) ? 'speaking' : 'on';
+  }
+
+  function refreshSeatVoiceBadges() {
+    if (!seatEls.size) return;
+    seatEls.forEach((el, pid) => {
+      const badge = el && el.voice;
+      if (!badge) return;
+      const st = seatVoiceClass(pid);
+      const cls = 'seat-voice' + (st ? ' ' + st : '');
+      if (badge.className !== cls) badge.className = cls;
+      const title = st === 'speaking' ? '正在说话' : (st === 'muted' ? '语音中（已静音）' : (st === 'on' ? '语音中' : ''));
+      if (st && badge.title !== title) badge.title = title;
+    });
+  }
+
+  function updateVoiceUI() {
+    renderVoiceBtn();
+    refreshSeatVoiceBadges();
+  }
+
+  function ensureVoiceAudioCtx() {
+    if (vc.audioCtx) {
+      if (vc.audioCtx.state === 'suspended') { vc.audioCtx.resume().catch(() => {}); }
+      return vc.audioCtx;
+    }
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    try { vc.audioCtx = new Ctx(); } catch (_) { vc.audioCtx = null; }
+    return vc.audioCtx;
+  }
+
+  function detachVoiceAnalyser(id) {
+    const a = vc.analysers.get(id);
+    if (!a) return;
+    try { a.src.disconnect(); } catch (_) { /* ignore */ }
+    try { a.analyser.disconnect(); } catch (_) { /* ignore */ }
+    vc.analysers.delete(id);
+    if (vc.speaking.get(id)) vc.speaking.set(id, false);
+  }
+
+  function attachVoiceAnalyser(id, stream) {
+    detachVoiceAnalyser(id);
+    const ctx = ensureVoiceAudioCtx();
+    if (!ctx || !stream) return;
+    try {
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.35;
+      src.connect(analyser); // 只做音量检测，不连到 destination（避免本地回声）
+      vc.analysers.set(id, { src: src, analyser: analyser, data: new Uint8Array(analyser.fftSize) });
+    } catch (_) { /* ignore */ }
+  }
+
+  function startVoiceSpeakingLoop() {
+    clearInterval(vc.speakTimer);
+    vc.speakTimer = setInterval(() => {
+      if (document.hidden || !vc.active) return;
+      let changed = false;
+      vc.analysers.forEach((a, id) => {
+        let speaking = false;
+        const info = vc.voiceList.find((v) => v.id === id);
+        const muted = id === myId ? vc.muted : !!(info && info.muted);
+        if (!muted) {
+          try {
+            a.analyser.getByteTimeDomainData(a.data);
+            let sum = 0;
+            for (let i = 0; i < a.data.length; i++) { const v = (a.data[i] - 128) / 128; sum += v * v; }
+            speaking = Math.sqrt(sum / a.data.length) > 0.035;
+          } catch (_) { speaking = false; }
+        }
+        if (!!vc.speaking.get(id) !== speaking) { vc.speaking.set(id, speaking); changed = true; }
+      });
+      if (changed) {
+        refreshSeatVoiceBadges();
+        if (vc.popOpen) renderVoicePop();
+      }
+    }, 140);
+  }
+
+  function closeVoicePeer(pid) {
+    const e = vc.peers.get(pid);
+    if (!e) return;
+    e.closed = true;
+    vc.peers.delete(pid);
+    clearTimeout(e.timer);
+    try {
+      if (e.pc) {
+        e.pc.onicecandidate = null;
+        e.pc.ontrack = null;
+        e.pc.onnegotiationneeded = null;
+        e.pc.onconnectionstatechange = null;
+        e.pc.close();
+      }
+    } catch (_) { /* ignore */ }
+    try {
+      if (e.audio) {
+        e.audio.pause();
+        e.audio.srcObject = null;
+        if (e.audio.parentNode) e.audio.parentNode.removeChild(e.audio);
+      }
+    } catch (_) { /* ignore */ }
+    detachVoiceAnalyser(pid);
+  }
+
+  async function negotiateVoiceOffer(entry, pid) {
+    const pc = entry.pc;
+    if (entry.closed || entry.makingOffer) return;
+    try {
+      entry.makingOffer = true;
+      const offer = await pc.createOffer();
+      if (entry.closed) return;
+      await pc.setLocalDescription(offer);
+      if (entry.closed) return;
+      voiceSend({ type: 'rtc_signal', to: pid, data: { description: pc.localDescription.toJSON() } });
+    } catch (_) {
+      /* 失败由 connectionState / 重试兜底 */
+    } finally {
+      entry.makingOffer = false;
+    }
+  }
+
+  function createVoicePeer(pid) {
+    if (!pid || pid === myId || !vc.localStream || !vc.active) return null;
+    const old = vc.peers.get(pid);
+    if (old && !old.closed) return old;
+    // 约定：玩家 ID 较大的一方主动发 offer，避免双方同时发起冲突
+    const initiator = String(myId) > String(pid);
+    let pc;
+    try { pc = new RTCPeerConnection({ iceServers: voiceIceServers() }); } catch (_) { return null; }
+    const entry = { pc: pc, audio: null, initiator: initiator, makingOffer: false, pending: [], timer: null, closed: false, failed: false };
+    vc.peers.set(pid, entry);
+
+    try {
+      for (const track of vc.localStream.getAudioTracks()) pc.addTrack(track, vc.localStream);
+    } catch (_) { /* ignore */ }
+
+    const audio = new Audio();
+    audio.autoplay = true;
+    audio.setAttribute('playsinline', '');
+    audio.style.display = 'none';
+    entry.audio = audio;
+    try { document.body.appendChild(audio); } catch (_) { /* ignore */ }
+
+    pc.onicecandidate = (ev) => {
+      if (entry.closed) return;
+      voiceSend({ type: 'rtc_signal', to: pid, data: { candidate: ev.candidate ? ev.candidate.toJSON() : null } });
+    };
+    pc.ontrack = (ev) => {
+      if (entry.closed) return;
+      try {
+        const stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+        audio.srcObject = stream;
+        const p = audio.play();
+        if (p && p.catch) p.catch(() => { /* 点击语音按钮已获得用户手势，极少被拦截 */ });
+        attachVoiceAnalyser(pid, stream);
+      } catch (_) { /* ignore */ }
+    };
+    pc.onnegotiationneeded = () => {
+      if (entry.closed || !entry.initiator) return;
+      negotiateVoiceOffer(entry, pid);
+    };
+    pc.onconnectionstatechange = () => {
+      if (entry.closed) return;
+      const st = pc.connectionState;
+      if (st === 'connected') {
+        entry.failed = false;
+        clearTimeout(entry.timer);
+        entry.timer = null;
+        vc.retryCount.set(pid, 0);
+      } else if (st === 'failed') {
+        retryVoicePeer(pid, entry);
+      } else if (st === 'disconnected') {
+        clearTimeout(entry.timer);
+        entry.timer = setTimeout(() => {
+          if (!entry.closed && pc.connectionState !== 'connected' && pc.connectionState !== 'closed') retryVoicePeer(pid, entry);
+        }, 4000);
+      }
+      renderVoicePop();
+    };
+    renderVoicePop();
+    return entry;
+  }
+
+  function retryVoicePeer(pid, entry) {
+    if (entry.closed) return;
+    const n = vc.retryCount.get(pid) || 0;
+    if (n >= 4) {
+      entry.failed = true;
+      renderVoicePop();
+      return;
+    }
+    vc.retryCount.set(pid, n + 1);
+    closeVoicePeer(pid);
+    setTimeout(() => {
+      if (!vc.active || !vc.voiceList.some((v) => v.id === pid)) return;
+      if (vc.retryCount.get(pid) !== n + 1) return;
+      createVoicePeer(pid);
+    }, 900);
+  }
+
+  async function flushVoiceCandidates(entry) {
+    const list = entry.pending.splice(0);
+    for (const c of list) {
+      try { await entry.pc.addIceCandidate(c); } catch (_) { /* ignore */ }
+    }
+  }
+
+  async function handleVoiceDescription(entry, from, desc) {
+    if (entry.closed) return;
+    const pc = entry.pc;
+    const type = desc.type;
+    if (type !== 'offer' && type !== 'answer') return;
+    try {
+      if (type === 'offer') {
+        const collision = entry.makingOffer || pc.signalingState !== 'stable';
+        if (collision) {
+          if (entry.initiator) return; // 发起方忽略冲突 offer（正常流程不会发生）
+          try { await pc.setLocalDescription({ type: 'rollback' }); } catch (_) { /* ignore */ }
+        }
+        await pc.setRemoteDescription({ type: desc.type, sdp: desc.sdp });
+        await flushVoiceCandidates(entry);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (!entry.closed && pc.localDescription) {
+          voiceSend({ type: 'rtc_signal', to: from, data: { description: pc.localDescription.toJSON() } });
+        }
+      } else {
+        if (pc.signalingState !== 'have-local-offer') return;
+        await pc.setRemoteDescription({ type: desc.type, sdp: desc.sdp });
+        await flushVoiceCandidates(entry);
+      }
+    } catch (_) { /* ignore */ }
+  }
+
+  function handleVoiceSignal(from, data) {
+    if (!vc.active || !from || !data || typeof data !== 'object') return;
+    if (!vc.voiceList.some((v) => v.id === from)) return;
+    let entry = vc.peers.get(from);
+    if (!entry || entry.closed) entry = createVoicePeer(from);
+    if (!entry || entry.closed) return;
+    if (data.description && typeof data.description === 'object') {
+      handleVoiceDescription(entry, from, data.description);
+      return;
+    }
+    if (data.candidate) {
+      if (entry.pc.remoteDescription && entry.pc.remoteDescription.type) {
+        entry.pc.addIceCandidate(data.candidate).catch(() => { /* ignore */ });
+      } else {
+        entry.pending.push(data.candidate);
+      }
+    }
+  }
+
+  function handleVoiceState(list) {
+    vc.voiceList = Array.isArray(list) ? list.filter((v) => v && v.id) : [];
+    if (vc.active) {
+      const mine = vc.voiceList.some((v) => v.id === myId);
+      if (!mine && joined) voiceSend({ type: 'voice_join', muted: vc.muted }); // 重新登记（幂等）
+      const ids = new Set(vc.voiceList.map((v) => v.id));
+      for (const pid of [...vc.peers.keys()]) {
+        if (pid === myId || !ids.has(pid)) {
+          closeVoicePeer(pid);
+          vc.retryCount.delete(pid);
+        }
+      }
+      for (const v of vc.voiceList) {
+        if (!v.id || v.id === myId) continue;
+        if (!vc.prevIds.has(v.id)) vc.retryCount.delete(v.id);
+        if (!vc.peers.has(v.id)) createVoicePeer(v.id);
+      }
+    } else {
+      for (const pid of [...vc.peers.keys()]) closeVoicePeer(pid);
+      vc.retryCount.clear();
+    }
+    vc.prevIds = new Set(vc.voiceList.map((v) => v.id));
+    updateVoiceUI();
+  }
+
+  async function startVoice() {
+    if (!voiceSupported) {
+      showToast('当前页面不支持语音（局域网 HTTP 地址没有麦克风权限），请改用公网 HTTPS 链接或桌面应用');
+      return;
+    }
+    if (!joined || !myId) return;
+    if (vc.active || vc.starting) return;
+    vc.desired = true;
+    vc.starting = true;
+    renderVoiceBtn();
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+    } catch (err) {
+      vc.starting = false;
+      vc.desired = false;
+      renderVoiceBtn();
+      const name = err && err.name;
+      if (name === 'NotAllowedError' || name === 'SecurityError') showToast('麦克风权限被拒绝，请在浏览器或系统设置里允许后重试');
+      else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') showToast('没有检测到麦克风设备');
+      else if (name === 'NotReadableError' || name === 'TrackStartError') showToast('麦克风被其他程序占用，无法使用');
+      else showToast('无法打开麦克风：' + ((err && err.message) || '未知错误'));
+      return;
+    }
+    if (!joined || !vc.desired || !ws || ws.readyState !== 1) {
+      // 授权期间已离开房间、取消加入或连接断开（重连回座后会自动重新加入）
+      try { stream.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignore */ }
+      vc.starting = false;
+      renderVoiceBtn();
+      return;
+    }
+    vc.starting = false;
+    vc.localStream = stream;
+    vc.active = true;
+    vc.muted = false;
+    vc.speaking.clear();
+    ensureVoiceAudioCtx();
+    attachVoiceAnalyser(myId, stream);
+    startVoiceSpeakingLoop();
+    voiceSend({ type: 'voice_join', muted: false });
+    updateVoiceUI();
+  }
+
+  function teardownVoice(clearList) {
+    clearInterval(vc.speakTimer);
+    vc.speakTimer = null;
+    for (const pid of [...vc.peers.keys()]) closeVoicePeer(pid);
+    vc.retryCount.clear();
+    vc.speaking.clear();
+    for (const id of [...vc.analysers.keys()]) detachVoiceAnalyser(id);
+    try {
+      if (vc.localStream) vc.localStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { /* ignore */ } });
+    } catch (_) { /* ignore */ }
+    vc.localStream = null;
+    try { if (vc.audioCtx) vc.audioCtx.close().catch(() => {}); } catch (_) { /* ignore */ }
+    vc.audioCtx = null;
+    vc.active = false;
+    vc.starting = false;
+    vc.muted = false;
+    vc.popOpen = false;
+    if (clearList) { vc.voiceList = []; vc.prevIds = new Set(); }
+    updateVoiceUI();
+  }
+
+  /** 退出语音（notify=true 时通知服务器移除自己；离开房间/被踢/重连失败时不发） */
+  function stopVoice(notify) {
+    vc.desired = false;
+    if (notify) voiceSend({ type: 'voice_leave' });
+    teardownVoice(!notify);
+  }
+
+  /** WebSocket 断开：释放麦克风与所有对端，但保留 desired，重连回座后自动重新加入语音 */
+  function suspendVoiceOnDisconnect() {
+    if (!vc.active && !vc.starting && !vc.peers.size) return;
+    teardownVoice(true);
+  }
+
+  function toggleVoiceMute() {
+    if (!vc.active) return;
+    vc.muted = !vc.muted;
+    if (vc.localStream) {
+      try { vc.localStream.getAudioTracks().forEach((t) => { t.enabled = !vc.muted; }); } catch (_) { /* ignore */ }
+    }
+    if (vc.muted) vc.speaking.set(myId, false);
+    voiceSend({ type: 'voice_mute', muted: vc.muted });
+    updateVoiceUI();
+    showToast(vc.muted ? '麦克风已静音' : '麦克风已开启');
+  }
+
   /* ==================== 游戏规则 ==================== */
   function openRules() {
     $('rules-modal').classList.remove('hidden');
@@ -1838,6 +2344,31 @@
       if (e.target === $('rules-modal')) closeRules();
     });
 
+    // 语音聊天：未加入时点击直接加入；已加入时点击弹出菜单（静音 / 退出语音）
+    $('btn-voice').addEventListener('click', () => {
+      if (vc.starting) return;
+      if (!vc.active) { startVoice(); return; }
+      vc.popOpen = !vc.popOpen;
+      renderVoicePop();
+    });
+    $('btn-voice-mute').addEventListener('click', () => {
+      toggleVoiceMute();
+      renderVoicePop();
+    });
+    $('btn-voice-leave').addEventListener('click', () => {
+      stopVoice(true);
+      showToast('已退出语音');
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!vc.popOpen) return;
+      const pop = $('voice-pop');
+      const btn = $('btn-voice');
+      if (pop && (pop === e.target || pop.contains(e.target))) return;
+      if (btn && (btn === e.target || btn.contains(e.target))) return;
+      vc.popOpen = false;
+      renderVoicePop();
+    }, true);
+
     // 音效开关（首次任意点击/按键时解锁浏览器音频）
     $('btn-sound').addEventListener('click', () => {
       soundOn = !soundOn;
@@ -1941,9 +2472,10 @@
       inp.value = '';
     });
 
-    // Esc 关闭大厅的创建/加入房间弹窗与游戏规则弹窗（不依赖是否轮到自己行动）
+    // Esc 关闭大厅的创建/加入房间弹窗、语音菜单与游戏规则弹窗（不依赖是否轮到自己行动）
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
+      if (vc.popOpen) { vc.popOpen = false; renderVoicePop(); return; }
       if (anyLobbyModalOpen()) { closeAllLobbyModals(); return; }
       if (!$('rules-modal').classList.contains('hidden')) closeRules();
     });

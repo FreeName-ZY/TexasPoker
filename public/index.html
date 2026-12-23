@@ -148,11 +148,22 @@
       </button>
       <span class="pill pill-info" id="room-info">盲注 10/20</span>
       <div class="topbar-spacer"></div>
+      <button id="btn-voice" class="icon-btn voice-btn hidden" type="button" title="语音聊天（点击加入，使用麦克风）" aria-pressed="false"><i class="voice-dot"></i><span>语音</span></button>
       <button id="btn-sound" class="icon-btn" title="音效开关" aria-pressed="true">音效</button>
       <button id="btn-rules" class="icon-btn" title="游戏规则">规则</button>
       <button id="btn-panel-toggle" class="icon-btn" title="牌局记录与聊天">记录</button>
       <button id="btn-leave" class="icon-btn ghost" title="退出房间">退出</button>
     </header>
+
+    <!-- 语音聊天控制（已加入语音后点击顶栏「语音」弹出） -->
+    <div id="voice-pop" class="voice-pop hidden" role="dialog" aria-label="语音聊天">
+      <div class="vp-head"><span>语音聊天</span><span class="vp-mode" id="voice-mode"></span></div>
+      <div class="vp-status" id="voice-status"></div>
+      <div class="vp-actions">
+        <button id="btn-voice-mute" class="btn btn-blue btn-sm" type="button">静音</button>
+        <button id="btn-voice-leave" class="btn btn-ghost btn-sm" type="button">退出语音</button>
+      </div>
+    </div>
 
     <main id="table-area">
       <div id="table">
@@ -399,6 +410,16 @@
             <li>服务器只运行在房主电脑上：<b>同一 Wi-Fi（局域网）内登录后的账号都可以创建自己的房间</b>；通过公网链接访问的玩家只能加入已有房间，不能创建房间。</li>
             <li>创建房间的人成为房主；房主离开后由下一位玩家接任。房主可以在等待阶段调整盲注、开始游戏；牌局进行中不能修改盲注。</li>
             <li>房主可以把其他玩家移出房间：点击对方座位右上角的「×」并确认；离线占座的玩家同样可以移出。被移出者若正在牌局中，本手视为弃牌，结算后离座。</li>
+          </ul>
+        </section>
+
+        <section class="rule-sec">
+          <h3>八、语音聊天</h3>
+          <ul>
+            <li>通过 <b>公网 HTTPS 链接</b> 或 <b>桌面应用 / 本机</b> 进入牌桌后，顶栏会出现「<b>语音</b>」按钮：点击并允许麦克风即可加入，其他玩家入座时会自动互连。</li>
+            <li>语音在玩家设备之间<b>点对点直连</b>传输（打洞失败时可能经 TURN 中继）；房主电脑只转发连接信息，<b>不录制、不保存</b>，也不写入牌局历史。</li>
+            <li>点击顶栏「语音」可打开菜单：<b>静音 / 开麦</b> 或 <b>退出语音</b>；座位头像旁的小圆点表示谁在语音中（中间亮绿点为正在说话，金色斜线为已静音）。</li>
+            <li>同一 Wi-Fi 的 http 局域网地址不支持麦克风，请改用公网 HTTPS 链接或桌面应用；少数受限网络可能直连失败，此时可继续使用文字聊天。</li>
           </ul>
         </section>
 

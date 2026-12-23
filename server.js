@@ -12,6 +12,7 @@ const { TunnelManager } = require('./lib/tunnel');
 const { createHistoryStore } = require('./lib/historyStore');
 const { createAccountStore } = require('./lib/accountStore');
 const { loadAppConfig, publicAppConfig } = require('./lib/appConfig');
+const { createVoiceIce } = require('./lib/voiceIce');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -153,6 +154,8 @@ function createPokerServer(opts = {}) {
   const appConfig = opts.appConfig || loadAppConfig({ configPath: opts.configPath, baseDir: opts.configBaseDir });
   const rooms = new Map();   // roomId -> Room
   const sockets = new Map(); // playerId -> ws
+  const voiceRooms = new Map(); // roomId -> Map(playerId -> { muted })，语音只做信令转发，不进牌局引擎与历史
+  const voiceIce = createVoiceIce({ voice: appConfig.voice, env: process.env });
   let server = null;
   let wss = null;
   let actualPort = 0;
@@ -191,7 +194,42 @@ function createPokerServer(opts = {}) {
     if (room.players.length === 0) {
       room.destroy();
       rooms.delete(room.id);
+      voiceRooms.delete(room.id);
     }
+  }
+
+  // ---------- 语音聊天：只广播「谁在语音 / 是否静音」并单播转发 WebRTC 信令 ----------
+  /** 当前房间内仍在语音里的玩家（按房间座位顺序） */
+  function voiceList(roomId) {
+    const m = voiceRooms.get(roomId);
+    const room = rooms.get(roomId);
+    if (!m || !room) return [];
+    const out = [];
+    for (const p of room.players) {
+      const v = m.get(p.id);
+      if (v) out.push({ id: p.id, muted: !!v.muted });
+    }
+    return out;
+  }
+
+  function sendVoiceState(roomId, onlyPlayerId) {
+    const room = rooms.get(roomId);
+    if (!room) return;
+    const voice = voiceList(roomId);
+    const msg = { type: 'voice_state', voice };
+    for (const p of room.players) {
+      if (onlyPlayerId && p.id !== onlyPlayerId) continue;
+      const ws = sockets.get(p.id);
+      if (ws) send(ws, msg);
+    }
+  }
+
+  function removeVoice(roomId, playerId) {
+    const m = voiceRooms.get(roomId);
+    if (!m) return;
+    if (!m.delete(playerId)) return;
+    if (!m.size) voiceRooms.delete(roomId);
+    sendVoiceState(roomId);
   }
 
   const readSessionRecords = (sessionId) => historyStore.readRecords(sessionId);
@@ -288,18 +326,28 @@ function createPokerServer(opts = {}) {
     if (urlPath === '/api/info' && req.method === 'GET') {
       const local = isLocalRequest(req);
       const isHost = fromHostMachine();
-      sendJson(res, 200, {
-        port: actualPort,
-        remote: !local,
-        urls: local ? lanAddresses().map((ip) => `http://${ip}:${actualPort}`) : [],
-        tunnel: tunnel.getInfo(),
-        appMode: !!opts.appMode,
-        hostMode,
-        isHost,
-        // 同一 Wi-Fi / 局域网内（直连本机或局域网 IP、未经公网隧道）登录后的账号都可以创建房间
-        canCreate: hostMode && local,
-        clientOnly: !!opts.appMode && !hostMode,
-        app: publicAppConfig(appConfig),
+      voiceIce.getIceServers().then((ice) => {
+        sendJson(res, 200, {
+          port: actualPort,
+          remote: !local,
+          urls: local ? lanAddresses().map((ip) => `http://${ip}:${actualPort}`) : [],
+          tunnel: tunnel.getInfo(),
+          appMode: !!opts.appMode,
+          hostMode,
+          isHost,
+          // 同一 Wi-Fi / 局域网内（直连本机或局域网 IP、未经公网隧道）登录后的账号都可以创建房间
+          canCreate: hostMode && local,
+          clientOnly: !!opts.appMode && !hostMode,
+          app: publicAppConfig(appConfig),
+          voice: ice, // { iceServers: [...], turn: boolean } 语音聊天 ICE 配置
+        });
+      }).catch(() => {
+        sendJson(res, 200, {
+          port: actualPort, remote: !local, urls: local ? lanAddresses().map((ip) => `http://${ip}:${actualPort}`) : [],
+          tunnel: tunnel.getInfo(), appMode: !!opts.appMode, hostMode, isHost,
+          canCreate: hostMode && local, clientOnly: !!opts.appMode && !hostMode,
+          app: publicAppConfig(appConfig), voice: { iceServers: [], turn: false },
+        });
       });
       return;
     }
@@ -486,6 +534,7 @@ function createPokerServer(opts = {}) {
       state: room.getState(player.id),
     });
     broadcastState(room);
+    sendVoiceState(room.id, player.id); // 入座/重连后先同步一份当前语音成员
   }
 
   function handleMessage(ws, msg) {
@@ -614,6 +663,50 @@ function createPokerServer(opts = {}) {
         room.addChat(player, msg.text);
         return;
       }
+      // ---------- 语音聊天（仅信令与状态转发，音频由玩家设备之间 WebRTC 直连/中继） ----------
+      case 'voice_join': {
+        let vm = voiceRooms.get(room.id);
+        if (!vm) { vm = new Map(); voiceRooms.set(room.id, vm); }
+        const muted = !!msg.muted;
+        const cur = vm.get(playerId);
+        if (cur) {
+          if (cur.muted !== muted) { cur.muted = muted; sendVoiceState(room.id); }
+          else sendVoiceState(room.id, playerId); // 重复加入：只回一份最新成员表
+        } else {
+          vm.set(playerId, { muted });
+          sendVoiceState(room.id);
+        }
+        return;
+      }
+      case 'voice_mute': {
+        const vm = voiceRooms.get(room.id);
+        const cur = vm && vm.get(playerId);
+        if (!cur) return;
+        const muted = !!msg.muted;
+        if (cur.muted !== muted) { cur.muted = muted; sendVoiceState(room.id); }
+        return;
+      }
+      case 'voice_leave': {
+        removeVoice(room.id, playerId);
+        return;
+      }
+      case 'rtc_signal': {
+        // 只允许语音成员把 SDP / ICE 候选转发给同房间的另一位语音成员
+        const vm = voiceRooms.get(room.id);
+        if (!vm || !vm.has(playerId)) return;
+        const to = String(msg.to || '');
+        if (!to || to === playerId) return;
+        let target = null;
+        for (const p of room.players) { if (p.id === to) { target = p; break; } }
+        if (!target || !vm.has(to)) return;
+        if (!msg.data || typeof msg.data !== 'object') return;
+        let raw;
+        try { raw = JSON.stringify(msg.data); } catch (_) { return; }
+        if (raw == null || raw.length > 20000) return; // SDP/ICE 远小于该上限，防止滥用
+        const tws = sockets.get(to);
+        if (tws) send(tws, { type: 'rtc_signal', from: playerId, data: msg.data });
+        return;
+      }
       case 'kick': {
         if (!room.isHost(playerId)) return send(ws, { type: 'error', message: '只有房主可以移出玩家' });
         const targetId = String(msg.playerId || '');
@@ -627,6 +720,7 @@ function createPokerServer(opts = {}) {
           tws.session.playerId = null;
           send(tws, { type: 'kicked', message: '你已被房主移出房间' });
         }
+        removeVoice(room.id, targetId);
         const r = room.kick(playerId, targetId);
         if (r && r.error) return send(ws, { type: 'error', message: r.error });
         destroyRoomIfEmpty(room);
@@ -637,6 +731,7 @@ function createPokerServer(opts = {}) {
         sockets.delete(playerId);
         ws.session.roomId = null;
         ws.session.playerId = null;
+        removeVoice(rid, playerId);
         room.leave(playerId);
         destroyRoomIfEmpty(room);
         send(ws, { type: 'left', roomId: rid });
@@ -680,6 +775,7 @@ function createPokerServer(opts = {}) {
           const room = rooms.get(roomId);
           if (room) {
             room.setConnected(playerId, false);
+            removeVoice(roomId, playerId);
             destroyRoomIfEmpty(room);
           }
         }
@@ -707,6 +803,7 @@ function createPokerServer(opts = {}) {
           if (Date.now() - room._emptySince > 30 * 60 * 1000) {
             room.destroy();
             rooms.delete(id);
+            voiceRooms.delete(id);
           }
         } else {
           room._emptySince = 0;

@@ -64,6 +64,43 @@ function afterLock() {
   }
 
   /**
+   * 语音聊天只允许在「本机大厅」或“已加载的远程牌局页面（HTTPS）”使用麦克风：
+   *  - http://localhost / 127.0.0.1 安全上下文可直接采集
+   *  - 远程页面只有在 https 下才有安全上下文；HTTP 局域网/异网页面即使放行浏览器也拿不到麦克风
+   *  - 只放行音频采集，摄像头一律拒绝
+   */
+  function isVoiceOriginAllowed(rawUrl) {
+    if (!rawUrl) return false;
+    try {
+      const u = new URL(rawUrl);
+      if (u.origin === localOrigin) return true;
+      if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
+      return u.protocol === 'https:';
+    } catch (_) { return false; }
+  }
+
+  function setupVoicePermissions(win) {
+    try {
+      const ses = win.webContents.session;
+      ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+        if (permission !== 'media') { callback(true); return; }
+        const origin = (details && (details.requestingUrl || details.securityOrigin)) || (wc && wc.getURL ? wc.getURL() : '');
+        const types = (details && Array.isArray(details.mediaTypes)) ? details.mediaTypes : [];
+        const audioOnly = types.length === 0 || (types.indexOf('audio') !== -1 && types.indexOf('video') === -1);
+        callback(audioOnly && isVoiceOriginAllowed(origin));
+      });
+      ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+        if (permission !== 'media') return true;
+        const mediaType = details && details.mediaType;
+        if (mediaType === 'video') return false;
+        return isVoiceOriginAllowed(requestingOrigin || (wc && wc.getURL ? wc.getURL() : ''));
+      });
+    } catch (err) {
+      logLine('voice permissions setup failed: ' + (err && err.message ? err.message : err));
+    }
+  }
+
+  /**
    * 解析用户粘贴的内容（可能是纯链接、带文字的分享消息、或省略协议的地址）为可访问的 http/https 地址
    */
   function normalizeRemoteUrl(raw) {
@@ -184,6 +221,7 @@ function afterLock() {
       },
     });
     mainWindow.once('ready-to-show', () => { mainWindow.show(); });
+    setupVoicePermissions(mainWindow);
     mainWindow.loadURL(localUrl);
 
     // F11 切换全屏 / Esc 退出全屏（牌桌更沉浸）

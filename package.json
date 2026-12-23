@@ -1,7 +1,7 @@
 {
   "name": "texas-poker-lan",
   "productName": "德州扑克",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "多人联网德州扑克：本机作服务器，浏览器或桌面应用开局，支持公网联机",
   "main": "desktop/main.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "app": "electron .",
     "host-key": "node scripts/host-key.js",
     "history-viewer": "electron desktop/history.js",
-    "test": "node scripts/test-engine.js && node scripts/test-gameplay.js && node scripts/test-ws.js && node scripts/test-features.js && node scripts/test-tunnel-tailscale.js",
+    "test": "node scripts/test-engine.js && node scripts/test-gameplay.js && node scripts/test-ws.js && node scripts/test-features.js && node scripts/test-voice.js && node scripts/test-tunnel-tailscale.js",
     "test:gameplay": "node scripts/test-gameplay.js",
     "test:features": "node scripts/test-features.js",
     "test:viewer": "node scripts/test-viewer.js",
@@ -22,7 +22,9 @@
     "ui-gameplay": "node scripts/ui-gameplay.js",
     "ui-public": "node scripts/ui-tunnel.js",
     "ui-app": "node scripts/test-desktop.js",
-    "dist": "node scripts/build-app.js"
+    "dist": "node scripts/build-app.js",
+    "test:voice": "node scripts/test-voice.js",
+    "ui-voice": "node scripts/ui-voice.js"
   },
   "engines": {
     "node": ">=18"
