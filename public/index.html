@@ -255,7 +255,10 @@
       <div id="log-list"></div>
       <form id="chat-form" autocomplete="off">
         <input id="chat-input" type="text" maxlength="120" placeholder="和大家说点什么…">
-        <button type="submit">发送</button>
+        <div id="chat-send-row" class="chat-send-row no-voice">
+          <select id="quick-voice-select" class="qv-select hidden" aria-label="选择快捷语音（选中后点发送，发给房间所有人）" title="选择快捷语音，点「发送」发给房间所有人"></select>
+          <button id="chat-send" type="submit">发送</button>
+        </div>
       </form>
     </aside>
   </section>
@@ -414,12 +417,14 @@
         </section>
 
         <section class="rule-sec">
-          <h3>八、语音聊天</h3>
+          <h3>八、语音聊天与快捷语音</h3>
           <ul>
             <li>通过 <b>公网 HTTPS 链接</b> 或 <b>桌面应用 / 本机</b> 进入牌桌后，顶栏会出现「<b>语音</b>」按钮：点击并允许麦克风即可加入，其他玩家入座时会自动互连。</li>
             <li>语音在玩家设备之间<b>点对点直连</b>传输（打洞失败时可能经 TURN 中继）；房主电脑只转发连接信息，<b>不录制、不保存</b>，也不写入牌局历史。</li>
             <li>点击顶栏「语音」可打开菜单：<b>静音 / 开麦</b> 或 <b>退出语音</b>；座位头像旁的小圆点表示谁在语音中（中间亮绿点为正在说话，金色斜线为已静音）。</li>
             <li>同一 Wi-Fi 的 http 局域网地址不支持麦克风，请改用公网 HTTPS 链接或桌面应用；少数受限网络可能直连失败，此时可继续使用文字聊天。</li>
+            <li><b>快捷语音（固定语音包）</b>：不需要麦克风，也不必加入语音聊天。入座后右侧「<b>牌局记录</b>」面板底部的输入框下方会出现<b>快捷语音下拉框</b>（与「<b>发送</b>」按钮同一行，在按钮左侧）：下拉选中一条固定语音（如「给阿姨倒一杯卡布奇诺」「啊哈」「我要验牌！」「超级加倍」「赌怪」等），再点「发送」，就会立刻播放给房间内所有人，并在发送者座位旁冒泡显示台词；直接输入文字后点「发送」则照常发文字消息。</li>
+            <li>每人每 <b>1.5 秒</b> 可发送一条；新语音会打断正在播放的上一条；关闭顶栏「音效」后只冒泡不出声。进入房间时会把全部固定语音一次性<b>预加载到本地</b>，之后发送与收听都直接本地播放、不再每次下载音频。快捷语音只做实时广播，<b>不保存、不写入牌局历史</b>。</li>
           </ul>
         </section>
 

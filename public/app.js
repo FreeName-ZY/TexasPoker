@@ -480,6 +480,10 @@
         handleVoiceSignal(msg.from, msg.data);
         break;
       }
+      case 'quick_voice': {
+        handleQuickVoice(msg);
+        break;
+      }
       case 'error': {
         actionLock = false;
         const text = msg.message || '操作失败';
@@ -559,6 +563,7 @@
     logSig = '';
     heroSig = '';
     resetFx();
+    resetQuickVoiceState();
     seatEls.forEach((el) => { el.root.remove(); el.bet.remove(); });
     seatEls.clear();
     $('seats').innerHTML = '';
@@ -596,6 +601,7 @@
   function leaveToLobby(message) {
     stopVoice(false); // 离开房间 / 被移出 / 重连失败：停止语音并释放麦克风
     joined = false;
+    resetQuickVoiceState(); // 停掉快捷语音、清掉座位气泡并复位面板下拉框（此时 joined=false，下拉框一并隐藏）
     pendingResume = null;
     myId = null;
     myToken = null;
@@ -1136,6 +1142,8 @@
         const wasHost = !!(serverInfo && serverInfo.isHost);
         serverInfo = info;
         renderServerInfo();
+        // 快捷语音清单随 /api/info 下发：首次拿到或变化时刷新右侧面板下拉框
+        renderQuickVoiceSelect();
         if (info.isHost && !wasHost) refreshAccounts();
 
         const inRoom = $('screen-room').classList.contains('active');
@@ -1315,7 +1323,8 @@
       '</div>' +
       '<div class="seat-action"></div>' +
       '<div class="seat-win hidden"></div>' +
-      '<div class="seat-handname hidden"></div>';
+      '<div class="seat-handname hidden"></div>' +
+      '<div class="seat-bubble" aria-hidden="true"></div>';
     const bet = document.createElement('div');
     bet.className = 'bet-chip hidden';
 
@@ -1348,6 +1357,7 @@
       action: root.querySelector('.seat-action'),
       win: root.querySelector('.seat-win'),
       handname: root.querySelector('.seat-handname'),
+      bubble: root.querySelector('.seat-bubble'),
       cardsSig: '',
       betSig: '',
       badgeSig: '',
@@ -1570,6 +1580,7 @@
     // 移除已离开的玩家
     seatEls.forEach((el, id) => {
       if (!seen.has(id)) {
+        hideSeatBubble(id);
         el.root.remove();
         el.bet.remove();
         seatEls.delete(id);
@@ -2352,6 +2363,261 @@
     showToast(vc.muted ? '麦克风已静音' : '麦克风已开启');
   }
 
+  /* ==================== 快捷语音（固定语音包，斗地主式快捷喊话） ==================== */
+  const QUICK_VOICE_COOLDOWN = 1500; // 与服务器 lib/quickVoices.js 的冷却保持一致
+  const qv = {
+    lastSentAt: 0,
+    audio: null,          // 当前正在播放的 Audio（新语音会打断旧语音）
+    audios: new Map(),    // voiceId -> HTMLAudioElement（进房时全量预加载的本地 Blob 音频）
+    loading: new Map(),   // voiceId -> Promise（预加载进行中）
+    blobUrls: new Map(),  // voiceId -> objectURL（清单变化时回收）
+    loadSig: '',          // 已启动预加载的清单签名（避免重复拉取）
+    playToken: 0,         // 递增令牌：新语音/静音/离房时作废尚未开始的等待播放
+    bubbles: new Map(),   // playerId -> { timer } 座位气泡自动消失定时器
+  };
+
+  /** 服务端 /api/info 下发的固定语音清单（未取到前为空数组） */
+  function quickVoiceList() {
+    const list = serverInfo && serverInfo.quickVoices;
+    return Array.isArray(list) ? list.filter((v) => v && v.id) : [];
+  }
+
+  function quickVoiceFind(id) {
+    for (const v of quickVoiceList()) if (v.id === id) return v;
+    return null;
+  }
+
+  function quickVoiceUrl(v) {
+    if (!v || !v.file) return '';
+    return '/' + String(v.file).replace(/^\/+/, '');
+  }
+
+  function makeQuickVoiceAudio(v, src) {
+    const a = new Audio(src || quickVoiceUrl(v));
+    a.preload = 'auto';
+    a.volume = 0.95;
+    try {
+      a.dataset.voiceId = v.id;
+      a.dataset.voiceFile = v.file;
+    } catch (_) { /* ignore */ }
+    return a;
+  }
+
+  /** 清掉已缓存的本地音频（语音清单变化时） */
+  function clearQuickVoiceCache() {
+    stopQuickVoiceAudio();
+    for (const a of qv.audios.values()) {
+      try { a.pause(); a.removeAttribute('src'); a.load(); } catch (_) { /* ignore */ }
+    }
+    for (const u of qv.blobUrls.values()) {
+      try { URL.revokeObjectURL(u); } catch (_) { /* ignore */ }
+    }
+    qv.audios.clear();
+    qv.loading.clear();
+    qv.blobUrls.clear();
+  }
+
+  /** 拉取一条语音为本地 Blob（成功则放入 qv.audios，之后播放完全走内存，不再请求网络） */
+  async function loadQuickVoiceBlob(v) {
+    const url = quickVoiceUrl(v);
+    if (!url || typeof fetch !== 'function' || typeof URL === 'undefined' || !URL.createObjectURL) return null;
+    const res = await fetch(url, { cache: 'force-cache' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    if (!blob || !blob.size) throw new Error('empty audio');
+    const objUrl = URL.createObjectURL(blob);
+    qv.blobUrls.set(v.id, objUrl);
+    const a = makeQuickVoiceAudio(v, objUrl);
+    qv.audios.set(v.id, a);
+    return a;
+  }
+
+  /**
+   * 预加载快捷语音音频：首次进入房间时把清单内全部音频一次性拉成 Blob 缓存在本地，
+   * 之后收到广播直接本地播放，不再每次走网络；onlyId 仅用于下拉选择时的单条兜底重试。
+   */
+  function preloadQuickVoices(onlyId) {
+    if (typeof Audio === 'undefined') return;
+    const list = quickVoiceList();
+    if (!list.length) return;
+    const sig = list.map((v) => v.id + '|' + v.file).join('\n');
+    if (qv.loadSig !== sig) {
+      clearQuickVoiceCache();
+      qv.loadSig = sig;
+    } else if (!onlyId) {
+      return; // 全量预加载只做一次；失败的单条在选中该语音时再重试
+    }
+    for (const v of list) {
+      if (onlyId && v.id !== onlyId) continue;
+      if (!v.file || qv.audios.has(v.id) || qv.loading.has(v.id)) continue;
+      const task = loadQuickVoiceBlob(v)
+        .catch(() => null)
+        .then((a) => {
+          if (qv.loading.get(v.id) === task) qv.loading.delete(v.id);
+          return a;
+        });
+      qv.loading.set(v.id, task);
+    }
+  }
+
+  function stopQuickVoiceAudio() {
+    qv.playToken++;
+    const a = qv.audio;
+    qv.audio = null;
+    if (!a) return;
+    try { a.pause(); a.currentTime = 0; } catch (_) { /* ignore */ }
+  }
+
+  function startQuickVoiceAudio(a) {
+    qv.audio = a;
+    try {
+      a.currentTime = 0;
+      const p = a.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (_) { /* 自动播放被拦截时静默失败，气泡仍会显示 */ }
+  }
+
+  function playQuickVoiceAudio(line) {
+    if (!soundOn || !line || !line.file) return; // 「音效」关闭时只冒泡不出声
+    stopQuickVoiceAudio();
+    const token = qv.playToken;
+    const ready = qv.audios.get(line.id);
+    if (ready) { startQuickVoiceAudio(ready); return; }
+    // 还没预加载完（刚进房就收到语音）：等本地缓存就绪再播；期间若有新语音/静音/离房则放弃
+    const pending = qv.loading.get(line.id);
+    if (pending) {
+      pending.then((a) => {
+        if (token !== qv.playToken || !soundOn) return;
+        startQuickVoiceAudio(a || makeQuickVoiceAudio(line));
+      });
+      return;
+    }
+    // 预加载失败或未启动时才退回按 URL 播放
+    startQuickVoiceAudio(makeQuickVoiceAudio(line));
+  }
+
+  function hideSeatBubble(pid) {
+    const el = seatEls.get(pid);
+    if (el && el.bubble && el.bubble.className !== 'seat-bubble') {
+      el.bubble.className = 'seat-bubble';
+      el.bubble.textContent = '';
+    }
+    const b = qv.bubbles.get(pid);
+    if (b && b.timer) clearTimeout(b.timer);
+    qv.bubbles.delete(pid);
+  }
+
+  function clearSeatBubbles() {
+    for (const pid of [...qv.bubbles.keys()]) hideSeatBubble(pid);
+  }
+
+  /** 在玩家座位旁冒泡显示快捷语音台词（上半区座位向下冒、下半区座位向上冒，避免被裁掉） */
+  function showSeatBubble(pid, text, durationMs) {
+    const el = seatEls.get(pid);
+    if (!el || !el.bubble || !text) return;
+    hideSeatBubble(pid);
+    let below = true;
+    try {
+      const r = el.root.getBoundingClientRect();
+      const t = $('table').getBoundingClientRect();
+      below = (r.top + r.height / 2 - t.top) < t.height * 0.5;
+    } catch (_) { /* ignore */ }
+    const bubble = el.bubble;
+    bubble.className = 'seat-bubble ' + (below ? 'below' : 'above');
+    bubble.textContent = text;
+    void bubble.offsetWidth; // 强制回流以重启入场过渡
+    bubble.classList.add('show');
+    const ms = Math.max(2200, Math.min(6000, Number(durationMs) || 2600));
+    qv.bubbles.set(pid, { timer: setTimeout(() => hideSeatBubble(pid), ms) });
+  }
+
+  function handleQuickVoice(msg) {
+    if (!msg) return;
+    const line = quickVoiceFind(msg.voiceId);
+    if (!line) return;
+    const text = line.short || line.text || '';
+    const dur = (Number(line.duration) || 2.5) * 1000 + 1200;
+    showSeatBubble(msg.from, text, dur);
+    playQuickVoiceAudio(line);
+  }
+
+  function sendQuickVoice(id) {
+    if (!joined) return;
+    const line = quickVoiceFind(id);
+    if (!line) return;
+    const now = Date.now();
+    const left = QUICK_VOICE_COOLDOWN - (now - qv.lastSentAt);
+    if (left > 0) {
+      showToast('语音冷却中，' + (left / 1000).toFixed(1) + ' 秒后再发');
+      return;
+    }
+    if (!send({ type: 'quick_voice', id: line.id })) return;
+    qv.lastSentAt = now;
+    const sel = $('quick-voice-select');
+    if (sel) sel.value = '';
+    syncQuickVoiceSendBtn();
+    if (!soundOn) showToast('已发送「' + (line.short || line.text) + '」（音效已静音，只冒泡不出声）');
+  }
+
+  /** 右侧牌局记录面板：快捷语音下拉框与「发送」按钮状态联动（有选中语音时高亮下拉框） */
+  function syncQuickVoiceSendBtn() {
+    const sel = $('quick-voice-select');
+    const row = $('chat-send-row');
+    const active = !!(sel && !sel.classList.contains('hidden') && sel.value);
+    if (sel) sel.classList.toggle('active', active);
+    if (row) row.classList.toggle('voice-on', active);
+  }
+
+  /** 按 /api/info 下发的清单渲染右侧面板的下拉框（未入座或没有清单时隐藏） */
+  function renderQuickVoiceSelect() {
+    const sel = $('quick-voice-select');
+    if (!sel) return;
+    const list = quickVoiceList();
+    const show = joined && list.length > 0;
+    sel.classList.toggle('hidden', !show);
+    sel.disabled = !show;
+    if (!show) {
+      sel.value = '';
+      sel.dataset.sig = '';
+      sel.innerHTML = '';
+      const row = $('chat-send-row');
+      if (row) row.classList.add('no-voice');
+      syncQuickVoiceSendBtn();
+      return;
+    }
+    const sig = list.map((v) => [v.id, v.speaker, v.short, v.text, v.note || ''].join('|')).join('\n');
+    if (sel.dataset.sig !== sig) {
+      const keep = sel.value;
+      sel.innerHTML = '';
+      const ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = '快捷语音…';
+      sel.appendChild(ph);
+      list.forEach((v) => {
+        const opt = document.createElement('option');
+        opt.value = v.id;
+        opt.textContent = v.speaker + ' · ' + (v.short || v.text || '');
+        opt.title = v.speaker + '：' + (v.text || v.short || '') + (v.note ? '（' + v.note + '）' : '');
+        sel.appendChild(opt);
+      });
+      sel.dataset.sig = sig;
+      sel.value = list.some((v) => v.id === keep) ? keep : '';
+    }
+    preloadQuickVoices(); // 首次进入房间即把全部语音拉到本地缓存（已加载过则直接跳过）
+    const row = $('chat-send-row');
+    if (row) row.classList.remove('no-voice');
+    syncQuickVoiceSendBtn();
+  }
+
+  /** 进入/离开房间、断线时复位快捷语音状态（停掉正在播的语音、清掉气泡、清空下拉选择） */
+  function resetQuickVoiceState() {
+    const sel = $('quick-voice-select');
+    if (sel) sel.value = '';
+    stopQuickVoiceAudio();
+    clearSeatBubbles();
+    renderQuickVoiceSelect();
+  }
+
   /* ==================== 游戏规则 ==================== */
   function openRules() {
     $('rules-modal').classList.remove('hidden');
@@ -2496,11 +2762,31 @@
       renderVoicePop();
     }, true);
 
+    // 快捷语音（语音包）：右侧面板下拉框选一条 + 点「发送」按钮发给房间所有人
+    $('quick-voice-select').addEventListener('change', () => {
+      const sel = $('quick-voice-select');
+      if (sel.value) {
+        const inp = $('chat-input');
+        if (inp) inp.value = '';
+        preloadQuickVoices(sel.value);
+      }
+      syncQuickVoiceSendBtn();
+    });
+    $('chat-input').addEventListener('input', () => {
+      const inp = $('chat-input');
+      const sel = $('quick-voice-select');
+      if (sel && sel.value && (inp.value || '').trim()) {
+        sel.value = '';
+        syncQuickVoiceSendBtn();
+      }
+    });
+
     // 音效开关（首次任意点击/按键时解锁浏览器音频）
     $('btn-sound').addEventListener('click', () => {
       soundOn = !soundOn;
       try { localStorage.setItem(SOUND_KEY, soundOn ? '1' : '0'); } catch (_) { /* ignore */ }
       renderSoundBtn();
+      if (!soundOn) stopQuickVoiceAudio(); // 静音时立刻停掉正在播放的快捷语音
       if (soundOn) sfx('check');
       showToast(soundOn ? '音效已开启' : '音效已静音');
     });
@@ -2589,9 +2875,15 @@
       send({ type: 'config', config: { sb: parts[0], bb: parts[1] } });
     });
 
-    // 聊天
+    // 聊天 / 快捷语音：下拉框选中了语音就发语音，否则发文字
     $('chat-form').addEventListener('submit', (e) => {
       e.preventDefault();
+      const sel = $('quick-voice-select');
+      const voiceId = sel && !sel.classList.contains('hidden') ? sel.value : '';
+      if (voiceId) {
+        sendQuickVoice(voiceId);
+        return;
+      }
       const inp = $('chat-input');
       const text = (inp.value || '').trim();
       if (!text) return;

@@ -560,17 +560,37 @@ button.pill:hover { background: rgba(255, 255, 255, .1); border-color: rgba(232,
 .log-item .t { margin-right: 6px; font-size: 10.5px; color: rgba(255, 255, 255, .26); font-variant-numeric: tabular-nums; }
 .log-item.head { color: var(--gold); font-weight: 600; margin-top: 4px; }
 .log-item.chat { color: #ffe9b8; }
-#chat-form { display: flex; gap: 8px; padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid rgba(255, 255, 255, .07); }
+#chat-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid rgba(255, 255, 255, .07); }
 #chat-input {
-  flex: 1; min-width: 0; padding: 10px 12px; border-radius: 10px; outline: none; font-size: 13px;
+  width: 100%; min-width: 0; padding: 10px 12px; border-radius: 10px; outline: none; font-size: 13px;
   background: rgba(0, 0, 0, .3); border: 1px solid rgba(255, 255, 255, .12); color: var(--text);
 }
 #chat-input:focus { border-color: rgba(232, 194, 106, .5); }
-#chat-form button {
-  padding: 0 15px; border-radius: 10px; border: none; cursor: pointer;
+.chat-send-row { display: flex; align-items: center; gap: 8px; }
+.chat-send-row button {
+  flex: 0 0 64px; height: 36px; padding: 0 10px; border-radius: 10px; border: none; cursor: pointer;
   background: rgba(232, 194, 106, .16); color: var(--gold); font-size: 13px; font-weight: 600;
+  transition: background .15s, color .15s;
 }
-#chat-form button:hover { background: rgba(232, 194, 106, .26); }
+.chat-send-row button:hover { background: rgba(232, 194, 106, .26); }
+.chat-send-row.no-voice button { flex: 1; }
+.chat-send-row.voice-on button { background: linear-gradient(160deg, #ffe7a6, #d9a43e); color: #2a1703; }
+.chat-send-row.voice-on button:hover { background: linear-gradient(160deg, #fff0c2, #e5b455); }
+.chat-send-row .qv-select { flex: 1 1 auto; min-width: 0; max-width: 100%; }
+.qv-select {
+  height: 36px; padding: 0 28px 0 10px; border-radius: 10px; outline: none; cursor: pointer;
+  font-size: 12.5px; font-weight: 600; color: var(--text); text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+  background-color: rgba(0, 0, 0, .3); border: 1px solid rgba(255, 255, 255, .14);
+  appearance: none; -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23e8c26a' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.qv-select:hover { border-color: rgba(232, 194, 106, .45); }
+.qv-select:focus { border-color: rgba(232, 194, 106, .6); }
+.qv-select.active { border-color: rgba(232, 194, 106, .75); background-color: rgba(232, 194, 106, .12); color: #ffe1a0; }
+.qv-select:disabled { opacity: .5; cursor: default; }
+.qv-select option { background: #0e2620; color: var(--text); }
 
 @media (min-width: 1180px) {
   #screen-room.panel-open #table-area { padding-right: 330px; }
@@ -1214,4 +1234,31 @@ button.pill:hover { background: rgba(255, 255, 255, .1); border-color: rgba(232,
   .seat-badge::before, .seat-badge::after { font-size: 6px; }
   .seat-badge::before { left: -5px; top: -5px; }
   .seat-badge::after { right: -5px; bottom: -5px; }
+}
+
+/* ================= 快捷语音（固定语音包：斗地主式快捷喊话） ================= */
+/* 入口在右侧「牌局记录」面板的 #chat-form 内：下拉框（.qv-select）+「发送」按钮 */
+/* 座位旁快捷语音气泡：上半区座位向下冒泡、下半区座位向上冒泡 */
+.seat-bubble {
+  position: absolute; left: 50%; z-index: 4; width: max-content; max-width: 196px;
+  padding: 5px 10px; border-radius: 11px; pointer-events: none;
+  font-size: 12px; font-weight: 700; line-height: 1.35; color: #2a1703; text-align: center;
+  background: linear-gradient(160deg, #fff4d2, #efc463);
+  border: 1px solid rgba(255, 255, 255, .78);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+  opacity: 0; transform: translateX(-50%) translateY(4px) scale(.9);
+  transition: opacity .18s ease, transform .18s ease;
+}
+.seat-bubble::before {
+  content: ''; position: absolute; left: 50%; width: 9px; height: 9px;
+  background: #fcedc5; transform: translateX(-50%) rotate(45deg);
+}
+.seat-bubble.below { top: calc(100% + 5px); }
+.seat-bubble.below::before { top: -5px; }
+.seat-bubble.above { bottom: calc(100% + 5px); }
+.seat-bubble.above::before { bottom: -5px; }
+.seat-bubble.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+
+@media (max-width: 720px) {
+  .seat-bubble { max-width: 150px; font-size: 11px; padding: 4px 8px; }
 }

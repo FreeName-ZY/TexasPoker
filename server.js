@@ -14,6 +14,7 @@ const { createAccountStore } = require('./lib/accountStore');
 const { loadAppConfig, publicAppConfig } = require('./lib/appConfig');
 const { createVoiceIce } = require('./lib/voiceIce');
 const { assignBadges } = require('./lib/badges');
+const { QUICK_VOICE_COOLDOWN_MS, getQuickVoice, publicQuickVoices } = require('./lib/quickVoices');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -23,6 +24,8 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
 };
 
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -156,6 +159,7 @@ function createPokerServer(opts = {}) {
   const rooms = new Map();   // roomId -> Room
   const sockets = new Map(); // playerId -> ws
   const voiceRooms = new Map(); // roomId -> Map(playerId -> { muted })，语音只做信令转发，不进牌局引擎与历史
+  const quickVoiceAt = new Map(); // playerId -> 上次发送快捷语音的时间戳（冷却用，不进牌局引擎与历史）
   const voiceIce = createVoiceIce({ voice: appConfig.voice, env: process.env });
   let server = null;
   let wss = null;
@@ -366,6 +370,7 @@ function createPokerServer(opts = {}) {
           clientOnly: !!opts.appMode && !hostMode,
           app: publicAppConfig(appConfig),
           voice: ice, // { iceServers: [...], turn: boolean } 语音聊天 ICE 配置
+          quickVoices: publicQuickVoices(), // 固定快捷语音（语音包）清单，客户端据此渲染按钮与播放音频
         });
       }).catch(() => {
         sendJson(res, 200, {
@@ -373,6 +378,7 @@ function createPokerServer(opts = {}) {
           tunnel: tunnel.getInfo(), appMode: !!opts.appMode, hostMode, isHost,
           canCreate: hostMode && local, clientOnly: !!opts.appMode && !hostMode,
           app: publicAppConfig(appConfig), voice: { iceServers: [], turn: false },
+          quickVoices: publicQuickVoices(),
         });
       });
       return;
@@ -691,6 +697,20 @@ function createPokerServer(opts = {}) {
         room.addChat(player, msg.text);
         return;
       }
+      // ---------- 快捷语音（固定语音包）：白名单校验 + 冷却，然后广播给房间内所有人（含发送者，前端统一播放/冒泡） ----------
+      case 'quick_voice': {
+        const line = getQuickVoice(msg.id);
+        if (!line) return; // 不在白名单里的 id 一律忽略（不转发任意文本/文件）
+        const now = Date.now();
+        if (now - (quickVoiceAt.get(playerId) || 0) < QUICK_VOICE_COOLDOWN_MS) return; // 冷却中：静默忽略
+        quickVoiceAt.set(playerId, now);
+        const out = { type: 'quick_voice', from: playerId, name: player.name, voiceId: line.id, at: now };
+        for (const p of room.players) {
+          const cws = sockets.get(p.id);
+          if (cws) send(cws, out);
+        }
+        return;
+      }
       // ---------- 语音聊天（仅信令与状态转发，音频由玩家设备之间 WebRTC 直连/中继） ----------
       case 'voice_join': {
         let vm = voiceRooms.get(room.id);
@@ -749,6 +769,7 @@ function createPokerServer(opts = {}) {
           send(tws, { type: 'kicked', message: '你已被房主移出房间' });
         }
         removeVoice(room.id, targetId);
+        quickVoiceAt.delete(targetId);
         const r = room.kick(playerId, targetId);
         if (r && r.error) return send(ws, { type: 'error', message: r.error });
         destroyRoomIfEmpty(room);
@@ -761,6 +782,7 @@ function createPokerServer(opts = {}) {
         ws.session.roomId = null;
         ws.session.playerId = null;
         removeVoice(rid, playerId);
+        quickVoiceAt.delete(playerId);
         room.leave(playerId);
         destroyRoomIfEmpty(room);
         if (rooms.has(room.id)) refreshRoomBadges(room, true);

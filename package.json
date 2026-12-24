@@ -1,7 +1,7 @@
 {
   "name": "texas-poker-lan",
   "productName": "德州扑克",
-  "version": "1.5.0",
+  "version": "1.6.2",
   "description": "多人联网德州扑克：本机作服务器，浏览器或桌面应用开局，支持公网联机",
   "main": "desktop/main.js",
   "scripts": {
@@ -9,7 +9,7 @@
     "app": "electron .",
     "host-key": "node scripts/host-key.js",
     "history-viewer": "electron desktop/history.js",
-    "test": "node scripts/test-engine.js && node scripts/test-gameplay.js && node scripts/test-ws.js && node scripts/test-features.js && node scripts/test-badges.js && node scripts/test-player-stats.js && node scripts/test-voice.js && node scripts/test-tunnel-tailscale.js",
+    "test": "node scripts/test-engine.js && node scripts/test-gameplay.js && node scripts/test-ws.js && node scripts/test-features.js && node scripts/test-badges.js && node scripts/test-player-stats.js && node scripts/test-voice.js && node scripts/test-quick-voice.js && node scripts/test-tunnel-tailscale.js",
     "test:badges": "node scripts/test-badges.js",
     "test:stats": "node scripts/test-player-stats.js",
     "test:gameplay": "node scripts/test-gameplay.js",
@@ -26,7 +26,9 @@
     "ui-app": "node scripts/test-desktop.js",
     "dist": "node scripts/build-app.js",
     "test:voice": "node scripts/test-voice.js",
+    "test:quick-voice": "node scripts/test-quick-voice.js",
     "ui-voice": "node scripts/ui-voice.js",
+    "ui-quick-voice": "node scripts/ui-quick-voice.js",
     "ui-badges": "node scripts/ui-badges.js"
   },
   "engines": {
