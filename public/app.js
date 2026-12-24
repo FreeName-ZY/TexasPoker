@@ -4,6 +4,9 @@
   const $ = (id) => document.getElementById(id);
   const SUIT_SYM = { s: '♠', h: '♥', d: '♦', c: '♣' };
   const TURN_TIME = 30000;
+  // 桌面应用：牌桌在独立弹窗中打开（?roomwin=1&action=create|join...），主界面留在大厅审核账号申请
+  const QUERY = new URLSearchParams(location.search);
+  const IS_ROOM_WIN = QUERY.get('roomwin') === '1';
 
   /* ==================== 状态 ==================== */
   let ws = null;
@@ -13,6 +16,8 @@
   let myToken = null;
   let roomId = null;
   let pendingResume = null;   // { roomId, playerId, token }
+  let pendingRoomAction = null; // 桌面牌桌窗口：初始 create / join 消息（连接断开后可重发）
+  let roomWindowFailed = false;
   let outQueue = [];
   let reconnectTimer = null;
   let reconnectAttempts = 0;
@@ -399,6 +404,11 @@
           playerId: pendingResume.playerId,
           token: pendingResume.token,
         }));
+      } else if (IS_ROOM_WIN && !joined) {
+        // 独立牌桌窗口：认证后自动发出打开窗口时携带的建房/加入指令
+        if (pendingRoomAction && !roomWindowFailed) {
+          try { ws.send(JSON.stringify(pendingRoomAction)); } catch (_) { /* ignore */ }
+        }
       } else {
         const q = outQueue; outQueue = [];
         q.forEach((m) => ws.send(JSON.stringify(m)));
@@ -414,7 +424,8 @@
     ws.onclose = function () {
       ws = null;
       suspendVoiceOnDisconnect(); // 断线先释放麦克风与对端；重连回座后若仍在语音意愿内会自动重新加入
-      if (joined || pendingResume) {
+      const waitingRoomWin = IS_ROOM_WIN && !joined && pendingRoomAction && !roomWindowFailed;
+      if (joined || pendingResume || waitingRoomWin) {
         // 已在房间内断线：记住当前座位凭证，重连时必须发 resume 才能回到原座位
         if (!pendingResume && joined && roomId && myId && myToken) {
           pendingResume = { roomId: roomId, playerId: myId, token: myToken };
@@ -471,14 +482,17 @@
       }
       case 'error': {
         actionLock = false;
-        showToast(msg.message || '操作失败');
+        const text = msg.message || '操作失败';
+        if (IS_ROOM_WIN && !joined) { showRoomError(text); break; }
+        showToast(text);
         if (state) render();
         break;
       }
       case 'resume_failed': {
         pendingResume = null;
-        showToast(msg.message || '重连失败，请重新加入');
-        leaveToLobby();
+        const text = msg.message || '重连失败，请重新加入';
+        if (IS_ROOM_WIN) leaveToLobby(text);
+        else { showToast(text); leaveToLobby(); }
         break;
       }
       case 'left': {
@@ -486,8 +500,9 @@
         break;
       }
       case 'kicked': {
-        leaveToLobby();
-        showToast(msg.message || '你已被房主移出房间');
+        const text = msg.message || '你已被房主移出房间';
+        if (IS_ROOM_WIN) leaveToLobby(text);
+        else { leaveToLobby(); showToast(text); }
         break;
       }
       case 'auth_ok': {
@@ -502,7 +517,9 @@
         closeAllLobbyModals();
         clearAuth();
         renderAccountUI();
-        showToast(msg.message || '登录已失效，请重新登录');
+        const text = msg.message || '登录已失效，请重新登录';
+        if (IS_ROOM_WIN && !joined) showRoomError(text);
+        else showToast(text);
         break;
       }
       case 'pong':
@@ -576,7 +593,7 @@
     $('log-list').innerHTML = '';
   }
 
-  function leaveToLobby() {
+  function leaveToLobby(message) {
     stopVoice(false); // 离开房间 / 被移出 / 重连失败：停止语音并释放麦克风
     joined = false;
     pendingResume = null;
@@ -589,8 +606,36 @@
     closeRules();
     clearRoomDom();
     $('screen-room').classList.remove('active', 'panel-open');
+    if (IS_ROOM_WIN) {
+      // 独立牌桌窗口：被移出/进入失败时在窗口内提示，正常退出直接关闭窗口；主界面始终留在大厅
+      if (message) showRoomError(message);
+      else closeRoomWindow();
+      return;
+    }
     $('screen-lobby').classList.add('active');
     $('conn-banner').classList.add('hidden');
+  }
+
+  /** 独立牌桌窗口：显示无法进入/被移出的原因（不再停留在空牌桌） */
+  function showRoomError(message) {
+    roomWindowFailed = true;
+    pendingRoomAction = null;
+    if (!IS_ROOM_WIN) { showToast(message || '操作失败'); return; }
+    const modal = $('room-error');
+    if (modal) {
+      $('room-error-msg').textContent = message || '无法进入牌桌';
+      modal.classList.remove('hidden');
+    }
+    if (ws && ws.readyState <= 1) { try { ws.close(); } catch (_) { /* ignore */ } }
+  }
+
+  /** 关闭当前独立牌桌窗口（由主进程关闭，主窗口不受影响） */
+  function closeRoomWindow() {
+    const bridge = window.pokerDesktop;
+    try {
+      if (bridge && typeof bridge.closeRoom === 'function') { bridge.closeRoom(); return; }
+    } catch (_) { /* ignore */ }
+    try { window.close(); } catch (_) { /* ignore */ }
   }
 
   /* ==================== 账号：申请 / 登录 / 退出 ==================== */
@@ -842,11 +887,39 @@
     openLobbyModal('join-modal');
   }
 
+  /** 桌面应用：请求主进程把牌桌开在独立弹窗里（主界面留在大厅继续审核账号申请） */
+  function openDesktopRoom(params) {
+    const bridge = window.pokerDesktop;
+    if (!bridge || typeof bridge.openRoom !== 'function') return Promise.resolve(false);
+    const qs = new URLSearchParams(Object.assign({ roomwin: '1' }, params));
+    let pending;
+    try { pending = bridge.openRoom('/?' + qs.toString()); } catch (_) { pending = null; }
+    return Promise.resolve(pending)
+      .then((res) => {
+        if (res && res.ok === false) { showToast(res.error || '无法打开牌桌窗口'); return false; }
+        return true;
+      })
+      .catch(() => { showToast('无法打开牌桌窗口'); return false; });
+  }
+
+  function useDesktopRoomWindow() {
+    return !IS_ROOM_WIN && !!(window.pokerDesktop && typeof window.pokerDesktop.openRoom === 'function');
+  }
+
   function doCreate() {
     if (!currentAccount) { showToast('请先登录账号'); return; }
     if (serverInfo && !serverInfo.canCreate) { showToast(cannotCreateMessage()); return; }
     const parts = $('sel-blinds').value.split('/').map(Number);
     const chips = Number($('sel-chips').value);
+    if (useDesktopRoomWindow()) {
+      openDesktopRoom({ action: 'create', sb: String(parts[0]), bb: String(parts[1]), chips: String(chips) })
+        .then((ok) => {
+          if (!ok) return;
+          closeLobbyModal('create-modal');
+          showToast('牌桌已在新窗口打开，主界面可继续审核账号申请');
+        });
+      return;
+    }
     pendingResume = null;
     const msg = { type: 'create', config: { sb: parts[0], bb: parts[1], startingChips: chips } };
     closeLobbyModal('create-modal');
@@ -862,6 +935,15 @@
     if (!currentAccount) { showToast('请先登录账号'); return; }
     const code = ($('room-code').value || '').trim().toUpperCase();
     if (code.length !== 4) { showToast('请输入 4 位房间码'); $('room-code').focus(); return; }
+    if (useDesktopRoomWindow()) {
+      openDesktopRoom({ action: 'join', code })
+        .then((ok) => {
+          if (!ok) return;
+          closeLobbyModal('join-modal');
+          showToast('牌桌已在独立窗口打开');
+        });
+      return;
+    }
     pendingResume = null;
     const msg = { type: 'join', roomId: code };
     closeLobbyModal('join-modal');
@@ -1219,6 +1301,7 @@
     root.className = 'seat';
     root.innerHTML =
       '<div class="seat-cards"></div>' +
+      '<div class="seat-badge hidden"></div>' +
       '<div class="seat-body">' +
         '<span class="seat-voice" aria-hidden="true"></span>' +
         '<div class="avatar"><span class="av-letter"></span><span class="timer-ring"></span></div>' +
@@ -1226,6 +1309,7 @@
           '<div class="seat-name"><span class="nm"></span><i class="host-tag hidden">房主</i></div>' +
           '<div class="seat-chips"></div>' +
         '</div>' +
+        '<span class="seat-pos hidden"></span>' +
         '<div class="seat-dealer hidden">D</div>' +
         '<button class="seat-kick hidden" type="button" aria-label="移出该玩家" title="移出该玩家">×</button>' +
       '</div>' +
@@ -1252,6 +1336,8 @@
       bet: bet,
       kick: kick,
       voice: root.querySelector('.seat-voice'),
+      badge: root.querySelector('.seat-badge'),
+      pos: root.querySelector('.seat-pos'),
       cards: root.querySelector('.seat-cards'),
       letter: root.querySelector('.av-letter'),
       ring: root.querySelector('.timer-ring'),
@@ -1264,6 +1350,8 @@
       handname: root.querySelector('.seat-handname'),
       cardsSig: '',
       betSig: '',
+      badgeSig: '',
+      posSig: '',
     };
   }
 
@@ -1348,6 +1436,45 @@
       el.hostTag.classList.toggle('hidden', !p.isHost);
       el.chips.textContent = fmt(p.chips);
       el.chips.classList.toggle('broke', p.chips === 0);
+
+      // 位置（庄位 / 小盲 / 大盲 / CO / HJ / UTG 等，仅本手参与玩家）
+      const pos = p.position;
+      if (pos && pos.label) {
+        const posSig = pos.key + '|' + pos.label;
+        if (el.posSig !== posSig) {
+          el.posSig = posSig;
+          el.pos.textContent = pos.label;
+          el.pos.dataset.key = pos.key;
+          el.pos.className = 'seat-pos pos-' + String(pos.key).toLowerCase().replace(/[^a-z0-9]+/g, '');
+          el.root.dataset.position = pos.key;
+        }
+      } else if (el.posSig) {
+        el.posSig = '';
+        el.pos.textContent = '';
+        el.pos.className = 'seat-pos hidden';
+        delete el.root.dataset.position;
+      }
+
+      // 徽章（由服务器按历史数据库统计分配，带光效）
+      const badge = p.badge;
+      if (badge && badge.label) {
+        const badgeSig = badge.key + '|' + badge.label + '|' + (badge.desc || '');
+        if (el.badgeSig !== badgeSig) {
+          el.badgeSig = badgeSig;
+          el.badge.textContent = badge.label;
+          el.badge.className = 'seat-badge b-' + badge.key;
+          el.badge.dataset.badge = badge.key;
+          el.badge.title = badge.label + ' · ' + (badge.title || '') + (badge.desc ? '（' + badge.desc + '）' : '');
+          el.root.dataset.badge = badge.key;
+        }
+      } else if (el.badgeSig) {
+        el.badgeSig = '';
+        el.badge.textContent = '';
+        el.badge.className = 'seat-badge hidden';
+        el.badge.removeAttribute('title');
+        delete el.badge.dataset.badge;
+        delete el.root.dataset.badge;
+      }
 
       // 庄家 / 盲注标记
       if (s.phase !== 'waiting' && s.handNo > 0) {
@@ -2521,6 +2648,7 @@
 
   /* ==================== 桌面应用：连接异地的牌局服务器 ==================== */
   function setupDesktop() {
+    if (IS_ROOM_WIN) return; // 独立牌桌窗口由主窗口管理，不显示「返回本机大厅」
     const bridge = window.pokerDesktop;
     if (!bridge || !bridge.localUrl) return;
     let remote = false;
@@ -2570,6 +2698,45 @@
     inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   }
 
+  /* ==================== 桌面应用：独立牌桌窗口 ==================== */
+  /**
+   * 牌桌窗口（?roomwin=1&action=create&sb=..&bb=..&chips=.. 或 action=join&code=ABCD）
+   * 只负责连接 WS、认证并创建/加入房间，不开大厅界面；退出/被移出时关闭自己，主窗口留在大厅。
+   */
+  function initRoomWindow() {
+    $('screen-lobby').classList.remove('active');
+    $('screen-room').classList.add('active');
+    if (window.innerWidth >= 1180) $('screen-room').classList.add('panel-open');
+    bindEvents();
+    renderSoundBtn();
+    initServerInfo();
+    $('btn-room-error-close').addEventListener('click', closeRoomWindow);
+
+    const action = QUERY.get('action') || '';
+    if (action === 'create') {
+      const sb = Math.max(1, Math.round(Number(QUERY.get('sb')) || 10));
+      const bb = Math.max(sb, Math.round(Number(QUERY.get('bb')) || sb * 2));
+      const startingChips = Math.max(100, Math.round(Number(QUERY.get('chips')) || 1000));
+      pendingRoomAction = { type: 'create', config: { sb, bb, startingChips } };
+    } else if (action === 'join') {
+      const code = (QUERY.get('code') || '').trim().toUpperCase();
+      if (!/^[A-Za-z0-9]{1,8}$/.test(code)) { showRoomError('房间码无效，请关闭窗口后从主界面重新加入'); return; }
+      pendingRoomAction = { type: 'join', roomId: code };
+    } else {
+      showRoomError('缺少房间参数，请关闭窗口后从主界面重新进入');
+      return;
+    }
+    if (!authToken) { showRoomError('登录已失效，请回到主界面重新登录后再进入牌桌'); return; }
+
+    // 用户直接关掉牌桌窗口同样视为退出房间（避免留下离线占座）
+    window.addEventListener('beforeunload', () => {
+      if (joined && ws && ws.readyState === 1) {
+        try { ws.send(JSON.stringify({ type: 'leave' })); } catch (_) { /* ignore */ }
+      }
+    });
+    connect();
+  }
+
   /* ==================== 启动 ==================== */
   function init() {
     // 爱心形状的等待点
@@ -2578,6 +2745,9 @@
 
     // 恢复本机保存的登录令牌
     loadAuth();
+
+    // 桌面应用独立牌桌窗口：不进大厅，直接连接并建房/加入
+    if (IS_ROOM_WIN) { initRoomWindow(); return; }
 
     // 邀请链接中的房间码（支持 ?room=ABCD 与路径式 /r/ABCD）
     const params = new URLSearchParams(location.search);

@@ -160,6 +160,8 @@ function stageViewer() {
     ['desktop/history-viewer.js', 'desktop/history-viewer.js'],
     ['desktop/history-viewer.css', 'desktop/history-viewer.css'],
     ['lib/historyStore.js', 'lib/historyStore.js'],
+    ['lib/poker.js', 'lib/poker.js'],
+    ['lib/playerStats.js', 'lib/playerStats.js'],
   ];
   for (const [from, to] of files) {
     fs.copyFileSync(path.join(ROOT, from), path.join(stage, to));

@@ -311,9 +311,11 @@ async function main() {
     // ---------- 规则弹窗：语音章节 ----------
     await A.eval(`document.getElementById('btn-rules').click()`);
     await A.waitFor(`!document.getElementById('rules-modal').classList.contains('hidden')`, '规则弹窗打开');
-    const rules = await A.eval(`(() => { const t = document.querySelector('#rules-modal .rules-body').textContent; return { sections: document.querySelectorAll('#rules-modal .rule-sec').length, hasVoice: t.includes('八、语音聊天'), hasNoRecord: '' }; })()`);
+    const rules = await A.eval(`(() => { const t = document.querySelector('#rules-modal .rules-body').textContent; return { sections: document.querySelectorAll('#rules-modal .rule-sec').length, hasVoice: t.includes('八、语音聊天'), hasBadge: t.includes('九、座位位置与徽章'), hasRoomWin: t.includes('十、桌面应用：独立牌桌窗口') }; })()`);
     if (!rules.hasVoice) throw new Error('规则弹窗缺少「八、语音聊天」');
-    if (rules.sections !== 8) throw new Error('规则章节应为 8 节，实际 ' + rules.sections);
+    if (!rules.hasBadge) throw new Error('规则弹窗缺少「九、座位位置与徽章」');
+    if (!rules.hasRoomWin) throw new Error('规则弹窗缺少「十、桌面应用：独立牌桌窗口」');
+    if (rules.sections !== 10) throw new Error('规则章节应为 10 节，实际 ' + rules.sections);
     await A.shot('v04-rules-voice.png');
     await A.eval(`document.getElementById('btn-rules-close').click()`);
     console.log('[ok] 规则弹窗包含「八、语音聊天」章节');

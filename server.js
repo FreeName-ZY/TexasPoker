@@ -13,6 +13,7 @@ const { createHistoryStore } = require('./lib/historyStore');
 const { createAccountStore } = require('./lib/accountStore');
 const { loadAppConfig, publicAppConfig } = require('./lib/appConfig');
 const { createVoiceIce } = require('./lib/voiceIce');
+const { assignBadges } = require('./lib/badges');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -235,12 +236,37 @@ function createPokerServer(opts = {}) {
   const readSessionRecords = (sessionId) => historyStore.readRecords(sessionId);
   const listHistorySessions = (limit) => historyStore.listSessions(limit);
 
+  /**
+   * 根据持久化的牌局历史数据库重新计算房间内每位玩家的徽章。
+   * 触发时机：有人进入房间（入座/重连）、每手结束落盘后、有人离开/被移出（顺延给其他人）。
+   * @param {Room} room
+   * @param {boolean} [notify] 是否广播新状态（入座流程中由 bindPlayer 统一广播时传 false）
+   */
+  function refreshRoomBadges(room, notify = true) {
+    if (!room || !rooms.has(room.id)) return;
+    let map = {};
+    try {
+      const records = historyStore.readAllRecords();
+      map = assignBadges(records, room.players.map((p) => ({ id: p.id, name: p.name })));
+    } catch (err) {
+      console.error('[badges] 统计失败:', err && err.message ? err.message : err);
+      map = {};
+    }
+    room.setBadges(map);
+    if (notify) room.notify();
+  }
+
   function createRoom(config) {
     const id = makeRoomId(rooms);
     const room = new Room(id, config);
     room.onHandEnd = (rec) => {
       historyStore.appendRecord(rec, (err) => {
-        if (err) console.error('[history] 写入失败:', err.message);
+        if (err) {
+          console.error('[history] 写入失败:', err.message);
+          return;
+        }
+        // 本手已落盘到数据库：重新统计徽章并广播给房内所有人
+        refreshRoomBadges(room, true);
       });
     };
     room.notify = () => {
@@ -526,6 +552,8 @@ function createPokerServer(opts = {}) {
     sockets.set(player.id, ws);
     ws.session.roomId = room.id;
     ws.session.playerId = player.id;
+    // 有人进入房间：先从数据库刷新一次徽章统计（静默计算，随后 joined / broadcast 统一下发）
+    refreshRoomBadges(room, false);
     send(ws, {
       type: 'joined',
       roomId: room.id,
@@ -724,6 +752,7 @@ function createPokerServer(opts = {}) {
         const r = room.kick(playerId, targetId);
         if (r && r.error) return send(ws, { type: 'error', message: r.error });
         destroyRoomIfEmpty(room);
+        if (rooms.has(room.id)) refreshRoomBadges(room, true);
         return;
       }
       case 'leave': {
@@ -734,6 +763,7 @@ function createPokerServer(opts = {}) {
         removeVoice(rid, playerId);
         room.leave(playerId);
         destroyRoomIfEmpty(room);
+        if (rooms.has(room.id)) refreshRoomBadges(room, true);
         send(ws, { type: 'left', roomId: rid });
         return;
       }

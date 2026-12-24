@@ -53,6 +53,7 @@ function afterLock() {
   const { createPokerServer } = require('../server');
 
   let mainWindow = null;
+  const roomWindows = new Set(); // 大厅主窗口之外，每张牌桌独立的弹窗
   let pokerServer = null;
   let serverPort = 0;
   let localUrl = '';
@@ -152,6 +153,42 @@ function afterLock() {
     return { ok: true, url: target };
   });
 
+  /**
+   * 大厅主窗口请求把牌桌开在独立弹窗里（?roomwin=1&action=create|join...）。
+   * 只允许打开当前服务器同源的牌桌页面；主窗口留在大厅继续处理账号申请审核。
+   */
+  ipcMain.handle('desktop:open-room', async (e, route) => {
+    const senderWin = BrowserWindow.fromWebContents(e.sender);
+    if (!senderWin || senderWin.isDestroyed()) return { ok: false, error: '窗口不可用' };
+    if (typeof route !== 'string' || !route || route.length > 4096) return { ok: false, error: '房间地址无效' };
+    let target;
+    try {
+      const base = senderWin.webContents.getURL() || localUrl;
+      if (!base) return { ok: false, error: '房间地址无效' };
+      const u = new URL(route, base);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, error: '房间地址无效' };
+      if (u.origin !== new URL(base).origin) return { ok: false, error: '只能打开当前服务器的牌桌' };
+      if (u.searchParams.get('roomwin') !== '1') u.searchParams.set('roomwin', '1');
+      target = u.toString();
+    } catch (_) {
+      return { ok: false, error: '房间地址无效' };
+    }
+    if (roomWindows.size >= 6) return { ok: false, error: '打开的牌桌窗口过多，请先关闭一些' };
+    try {
+      createRoomWindow(target);
+    } catch (err) {
+      logLine('open room failed: ' + (err && err.message ? err.message : err));
+      return { ok: false, error: '无法打开牌桌窗口' };
+    }
+    return { ok: true, url: target };
+  });
+
+  // 牌桌弹窗里的「关闭窗口」（进入失败/被移出/正常退出）只关闭自己，不影响主窗口
+  ipcMain.on('desktop:close-room', (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender);
+    if (win && !win.isDestroyed() && win !== mainWindow) win.close();
+  });
+
   function resolveBundledCloudflared() {
     if (!app.isPackaged) return undefined;
     const candidates = [
@@ -202,6 +239,102 @@ function afterLock() {
     return true;
   }
 
+  /** 主窗口与牌桌弹窗共用的窗口设置：语音权限、快捷键、外链/导航限制 */
+  function configureAppWindow(win, opts = {}) {
+    setupVoicePermissions(win);
+
+    // F11 切换全屏 / Esc 退出全屏（牌桌更沉浸）
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return;
+      if (input.key === 'F11') {
+        event.preventDefault();
+        win.setFullScreen(!win.isFullScreen());
+      } else if (input.key === 'Escape' && win.isFullScreen()) {
+        event.preventDefault();
+        win.setFullScreen(false);
+      }
+    });
+
+    // 外部链接交给系统浏览器
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) shell.openExternal(url);
+      return { action: 'deny' };
+    });
+
+    // 只允许停留在本机大厅或当前远程服务器的同源页面；其他跳转交给系统浏览器
+    win.webContents.on('will-navigate', (e, url) => {
+      if (isLocalUrl(url)) return;
+      try {
+        const cur = win.webContents.getURL();
+        if (cur && new URL(url).origin === new URL(cur).origin) return;
+      } catch (_) { /* ignore */ }
+      e.preventDefault();
+      if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    });
+
+    if (!opts.room) {
+      // 远程地址打不开（链接过期、对方关闭、断网等）：自动退回本机大厅并提示原因
+      win.webContents.on('did-fail-load', (_e, code, desc, failedUrl, isMainFrame) => {
+        if (!isMainFrame || code === -3) return; // -3: 被新的导航取消，忽略
+        if (!failedUrl || isLocalUrl(failedUrl)) return;
+        logLine('remote load failed: ' + code + ' ' + desc + ' ' + failedUrl);
+        if (!win || win.isDestroyed()) return;
+        navigateLocal();
+        dialog.showMessageBox(win, {
+          type: 'warning',
+          title: APP_TITLE,
+          message: '无法连接到对方的牌局服务器',
+          detail: '链接：' + failedUrl + '\n原因：' + desc + '（' + code + '）\n\n请确认朋友已经开启公网联机、仍在房间里，或让对方重新发一次最新链接。',
+          buttons: ['知道了'],
+        }).catch(() => { /* ignore */ });
+      });
+    } else {
+      // 牌桌弹窗打不开（远程链接失效/断网）：提示后关闭弹窗，主界面留在大厅
+      win.webContents.on('did-fail-load', (_e, code, desc, failedUrl, isMainFrame) => {
+        if (!isMainFrame || code === -3) return;
+        if (failedUrl && isLocalUrl(failedUrl)) return;
+        logLine('room window load failed: ' + code + ' ' + desc + ' ' + failedUrl);
+        if (!win || win.isDestroyed()) return;
+        dialog.showMessageBox(win, {
+          type: 'warning',
+          title: APP_TITLE,
+          message: '无法打开牌桌窗口',
+          detail: '地址：' + failedUrl + '\n原因：' + desc + '（' + code + '）\n\n请确认房主的牌局服务器仍在线，然后再试一次。',
+          buttons: ['关闭窗口'],
+        }).then(() => { if (win && !win.isDestroyed()) win.close(); }).catch(() => { /* ignore */ });
+      });
+    }
+  }
+
+  /** 独立牌桌弹窗：?roomwin=1&action=create|join 由页面自行连接服务器建房/入座 */
+  function createRoomWindow(targetUrl) {
+    const win = new BrowserWindow({
+      width: 1320,
+      height: 860,
+      minWidth: 900,
+      minHeight: 620,
+      center: true,
+      title: appConfig.windowTitle || APP_TITLE,
+      backgroundColor: '#0a1f18',
+      autoHideMenuBar: true,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        spellcheck: false,
+      },
+    });
+    roomWindows.add(win);
+    configureAppWindow(win, { room: true });
+    win.once('ready-to-show', () => { if (!win.isDestroyed()) win.show(); });
+    win.on('closed', () => { roomWindows.delete(win); });
+    win.loadURL(targetUrl).catch(() => { /* did-fail-load 兜底 */ });
+    logLine('open room window: ' + targetUrl);
+    return win;
+  }
+
   function createWindow() {
     mainWindow = new BrowserWindow({
       width: 1360,
@@ -221,54 +354,16 @@ function afterLock() {
       },
     });
     mainWindow.once('ready-to-show', () => { mainWindow.show(); });
-    setupVoicePermissions(mainWindow);
+    configureAppWindow(mainWindow);
     mainWindow.loadURL(localUrl);
 
-    // F11 切换全屏 / Esc 退出全屏（牌桌更沉浸）
-    mainWindow.webContents.on('before-input-event', (event, input) => {
-      if (input.type !== 'keyDown') return;
-      if (input.key === 'F11') {
-        event.preventDefault();
-        mainWindow.setFullScreen(!mainWindow.isFullScreen());
-      } else if (input.key === 'Escape' && mainWindow.isFullScreen()) {
-        event.preventDefault();
-        mainWindow.setFullScreen(false);
+    mainWindow.on('closed', () => {
+      mainWindow = null;
+      // 主窗口关闭即退出应用：一并关闭还开着的牌桌弹窗
+      for (const win of [...roomWindows]) {
+        try { if (!win.isDestroyed()) win.close(); } catch (_) { /* ignore */ }
       }
     });
-
-    // 外部链接交给系统浏览器
-    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//.test(url)) shell.openExternal(url);
-      return { action: 'deny' };
-    });
-
-    // 只允许停留在本机大厅或当前远程服务器的同源页面；其他跳转交给系统浏览器
-    mainWindow.webContents.on('will-navigate', (e, url) => {
-      if (isLocalUrl(url)) return;
-      try {
-        const cur = mainWindow.webContents.getURL();
-        if (cur && new URL(url).origin === new URL(cur).origin) return;
-      } catch (_) { /* ignore */ }
-      e.preventDefault();
-      if (/^https?:\/\//.test(url)) shell.openExternal(url);
-    });
-
-    // 远程地址打不开（链接过期、对方关闭、断网等）：自动退回本机大厅并提示原因
-    mainWindow.webContents.on('did-fail-load', (_e, code, desc, failedUrl, isMainFrame) => {
-      if (!isMainFrame || code === -3) return; // -3: 被新的导航取消，忽略
-      if (!failedUrl || isLocalUrl(failedUrl)) return;
-      logLine('remote load failed: ' + code + ' ' + desc + ' ' + failedUrl);
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      navigateLocal();
-      dialog.showMessageBox(mainWindow, {
-        type: 'warning',
-        title: APP_TITLE,
-        message: '无法连接到对方的牌局服务器',
-        detail: '链接：' + failedUrl + '\n原因：' + desc + '（' + code + '）\n\n请确认朋友已经开启公网联机、仍在房间里，或让对方重新发一次最新链接。',
-        buttons: ['知道了'],
-      }).catch(() => { /* ignore */ });
-    });
-    mainWindow.on('closed', () => { mainWindow = null; });
   }
 
   app.whenReady().then(async () => {

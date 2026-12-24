@@ -17,6 +17,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { createHistoryStore } = require('../lib/historyStore');
+const { computePlayerStats } = require('../lib/playerStats');
 
 const APP_TITLE = '牌局历史';
 
@@ -110,6 +111,9 @@ function getSearchDirs() {
   const cfg = loadConfig();
   for (const p of cfg.customDirs || []) add(p, 'custom', '自定义');
 
+  // 自检/测试隔离时（POKER_VIEWER_NO_DEFAULT_DIRS=1）不扫描桌面版/网页版的默认真实记录目录
+  if (process.env.POKER_VIEWER_NO_DEFAULT_DIRS === '1') return list;
+
   // 桌面版（德州扑克.exe）写入的位置
   add(path.join(app.getPath('appData'), 'TexasPoker', 'history'), 'desktop', '桌面版记录');
 
@@ -161,10 +165,33 @@ function loadSession(sessionId) {
   return { sessionId: sid, sourceDir: null, sourceLabel: '', records: [] };
 }
 
+/** 读取所有记录目录下全部场次的全部手牌（按 sessionId 去重，优先靠前的目录） */
+function collectAllRecords() {
+  const seen = new Set();
+  const out = [];
+  for (const d of getSearchDirs()) {
+    if (!d.exists) continue;
+    const store = createHistoryStore(d.path);
+    for (const s of store.listSessions(0)) {
+      if (seen.has(s.sessionId)) continue;
+      seen.add(s.sessionId);
+      out.push(...store.readRecords(s.sessionId));
+    }
+  }
+  return out;
+}
+
 /* ==================== IPC ==================== */
 
 ipcMain.handle('hist:list', () => listAll());
 ipcMain.handle('hist:session', (_e, sessionId) => loadSession(sessionId));
+ipcMain.handle('hist:stats', (_e, opts) => {
+  const scope = opts && opts.scope === 'session' ? 'session' : 'all';
+  const records = scope === 'session'
+    ? loadSession(opts && opts.sessionId).records
+    : collectAllRecords();
+  return { scope, ...computePlayerStats(records) };
+});
 
 function addCustomDir(dirPath) {
   let picked;

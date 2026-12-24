@@ -1117,3 +1117,101 @@ button.pill:hover { background: rgba(255, 255, 255, .1); border-color: rgba(232,
   .seat-voice.on::after, .seat-voice.speaking::after { width: 4px; height: 4px; }
   .seat-voice.muted::before, .seat-voice.muted::after { width: 7px; }
 }
+
+/* ================= 玩家位置（庄位 / 大小盲 / CO / HJ / UTG…） ================= */
+.seat-pos {
+  position: absolute; top: -9px; right: -9px; z-index: 3;
+  padding: 1px 6px; border-radius: 6px 6px 2px 6px;
+  font-size: 9.5px; font-weight: 700; line-height: 1.45; letter-spacing: .02em;
+  white-space: nowrap; pointer-events: none;
+  color: #e6f2ec; background: linear-gradient(180deg, #2a5042, #153329);
+  border: 1px solid rgba(180, 220, 200, .38);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, .42);
+}
+.seat-pos.pos-btn {
+  color: #2a1703; background: linear-gradient(180deg, #ffe6a2, #e0aa45);
+  border-color: rgba(255, 255, 255, .55);
+  box-shadow: 0 2px 8px rgba(224, 170, 69, .45);
+}
+.seat-pos.pos-sb {
+  color: #d6f2ff; background: linear-gradient(180deg, #2d6f92, #184a63);
+  border-color: rgba(130, 205, 240, .58);
+}
+.seat-pos.pos-bb {
+  color: #ffe2c8; background: linear-gradient(180deg, #8a4a2a, #5d2f19);
+  border-color: rgba(240, 170, 120, .58);
+}
+
+/* ================= 玩家徽章（紧贴昵称上方，流光 + 呼吸光晕 + 星点闪烁） ================= */
+.seat-badge {
+  --bd-grad: linear-gradient(100deg, #fff0b8, #f3c257, #fff6d8, #d99a2c);
+  --bd-glow: rgba(255, 205, 95, .7);
+  position: relative; z-index: 5; margin-bottom: -2px;
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 2px 9px 2px; border-radius: 999px; white-space: nowrap; pointer-events: none;
+  font-size: 10.5px; font-weight: 800; line-height: 1.35; letter-spacing: .08em;
+  color: #2a1703; background-image: var(--bd-grad); background-size: 220% 100%;
+  border: 1px solid rgba(255, 255, 255, .72);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .32);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .28), 0 2px 8px rgba(0, 0, 0, .45), 0 0 12px var(--bd-glow);
+  animation: badgeShimmer 2.4s linear infinite, badgeBreathe 1.8s ease-in-out infinite;
+}
+.seat-badge::before, .seat-badge::after {
+  content: '✦'; position: absolute; font-size: 8px; line-height: 1; color: #fffbe8;
+  text-shadow: 0 0 6px #ffd76a, 0 0 10px var(--bd-glow);
+  animation: badgeTwinkle 1.5s ease-in-out infinite;
+}
+.seat-badge::before { left: -7px; top: -6px; }
+.seat-badge::after { right: -7px; bottom: -6px; animation-delay: .75s; }
+.seat-badge.b-fish {
+  --bd-grad: linear-gradient(100deg, #b8f1ff, #55c8f2, #d9f8ff, #3ba7dc);
+  --bd-glow: rgba(90, 200, 255, .68); color: #04222e;
+}
+.seat-badge.b-rock {
+  --bd-grad: linear-gradient(100deg, #eef2f5, #b7c5cf, #ffffff, #93a6b4);
+  --bd-glow: rgba(200, 220, 235, .58); color: #1b2833;
+}
+.seat-badge.b-chicken {
+  --bd-grad: linear-gradient(100deg, #ffd2a6, #ff8a4d, #ffe2bf, #e8632f);
+  --bd-glow: rgba(255, 130, 70, .68); color: #351005;
+}
+.seat-badge.b-riverfish {
+  --bd-grad: linear-gradient(100deg, #e3c8ff, #a56cff, #f2e3ff, #7d4bd6);
+  --bd-glow: rgba(180, 120, 255, .7); color: #230b3a;
+}
+.seat-badge.b-bracelet {
+  --bd-grad: linear-gradient(100deg, #fff0b8, #f3c257, #fff6d8, #d99a2c);
+  --bd-glow: rgba(255, 205, 95, .72); color: #2a1703;
+}
+@keyframes badgeShimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 220% 50%; }
+}
+@keyframes badgeBreathe {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .28), 0 2px 8px rgba(0, 0, 0, .45), 0 0 10px var(--bd-glow);
+  }
+  50% {
+    transform: scale(1.06);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .28), 0 2px 8px rgba(0, 0, 0, .45), 0 0 18px var(--bd-glow), 0 0 30px var(--bd-glow);
+  }
+}
+@keyframes badgeTwinkle {
+  0%, 100% { opacity: .2; transform: scale(.6) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.2) rotate(28deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .seat-badge, .seat-badge::before, .seat-badge::after { animation: none; }
+}
+
+/* 桌面应用独立牌桌窗口：错误提示弹窗按钮 */
+#room-error .lobby-dialog-desc { margin-bottom: 0; color: #ffd9d3; }
+
+@media (max-width: 720px) {
+  .seat-pos { top: -8px; right: -2px; z-index: 6; padding: 0 3px; font-size: 8px; border-radius: 5px 5px 2px 5px; }
+  .seat-badge { margin-bottom: 1px; padding: 1px 5px; font-size: 8.5px; letter-spacing: 0; }
+  .seat-badge::before, .seat-badge::after { font-size: 6px; }
+  .seat-badge::before { left: -5px; top: -5px; }
+  .seat-badge::after { right: -5px; bottom: -5px; }
+}

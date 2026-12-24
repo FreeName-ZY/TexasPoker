@@ -9,6 +9,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('pokerHistory', {
   list: () => ipcRenderer.invoke('hist:list'),
   session: (sessionId) => ipcRenderer.invoke('hist:session', sessionId),
+  stats: (opts) => ipcRenderer.invoke('hist:stats', opts),
   chooseDir: () => ipcRenderer.invoke('hist:chooseDir'),
   addDir: (dirPath) => ipcRenderer.invoke('hist:addDir', dirPath),
   removeDir: (dirPath) => ipcRenderer.invoke('hist:removeDir', dirPath),

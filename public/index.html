@@ -423,6 +423,44 @@
           </ul>
         </section>
 
+        <section class="rule-sec">
+          <h3>九、座位位置与徽章</h3>
+          <ul>
+            <li><b>位置</b>：每手按庄家按钮顺时针确定并显示在座位右上角 —— <b>庄位</b>（两人单挑时为「庄位/小盲」）、<b>小盲</b>、<b>大盲</b>，以及 <b>CO位</b>（庄家上家）、<b>HJ位</b>、<b>LJ位</b>、<b>MP位</b>、<b>UTG位 / UTG+1位</b>（枪口位）；旁观或本手未参与的玩家不显示位置。</li>
+            <li><b>佩戴资格</b>：徽章数据来自房主电脑上保存的历史牌局记录（<code>history/*.jsonl</code>）。只有累计参与 <b>至少 20 手牌</b> 的角色才有资格参与徽章评选；不足 20 手不佩戴任何徽章。</li>
+            <li><b>评选范围</b>：五枚徽章均从<b>全体有资格的角色</b>中按对应指标评选（不是只在当前房间/当前牌局的玩家之间比较），得主对全局固定；房间里只有与得主同名（同昵称）的玩家才会佩戴该徽章。</li>
+            <li><b>刷新时机</b>：在 <b>有人进入房间</b> 或 <b>每手牌打完</b> 后自动重新统计并刷新。</li>
+            <li><b>佩戴规则（按优先级从高到低，每人只显示最高的一枚，其余顺延给下一位符合条件且未佩戴的有资格者）</b>：</li>
+            <li>① <b>鲇鱼王</b>：入池率最高（翻牌前主动跟注/加注/下注/全下的手数 ÷ 参与手数，不含盲注）。</li>
+            <li>② <b>稳如老狗</b>：入池率最低。</li>
+            <li>③ <b>鸡王</b>：大底池输最多（单手底池超过 1 个买入积分的算大底池，累计净亏损最大者）。</li>
+            <li>④ <b>翻后的蛆</b>：翻前领先未收池率最高（摊牌且双方底牌可见时，起手牌强度（Chen 公式）严格领先其他可见底牌、进入翻牌后最终没有收池的手数 ÷ 翻前领先的手数）。</li>
+            <li>⑤ <b>金手链</b>：胜率最高（赢下底池的手数 ÷ 参与手数）。</li>
+            <li>徽章会显示在座位昵称正上方（与昵称相距约半个徽章高度），带流光、光晕与星点特效；鼠标悬停可查看具体统计数值。没有足够历史数据或未入选的玩家不佩戴徽章。</li>
+          </ul>
+        </section>
+
+        <section class="rule-sec">
+          <h3>十、桌面应用：独立牌桌窗口</h3>
+          <ul>
+            <li>Windows 桌面应用中，在大厅点「创建房间」或「加入房间」后，<b>牌桌会在新的独立窗口打开</b>；主界面继续留在大厅，房主可以一边打牌一边处理「账号申请审核」。</li>
+            <li>关闭牌桌窗口或点顶栏「退出」即离开房间；被房主移出、连接失效等情况会在牌桌窗口内提示原因，点「关闭窗口」回到主界面即可。</li>
+          </ul>
+        </section>
+
+      </div>
+    </div>
+  </div>
+  <div id="room-error" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="room-error-title">
+    <div class="modal-card lobby-dialog">
+      <div class="modal-head">
+        <div class="modal-title" id="room-error-title">无法进入牌桌</div>
+      </div>
+      <div class="lobby-dialog-body">
+        <p class="lobby-dialog-desc" id="room-error-msg"></p>
+        <div class="lobby-dialog-foot">
+          <button id="btn-room-error-close" class="btn btn-gold" type="button">关闭窗口</button>
+        </div>
       </div>
     </div>
   </div>
