@@ -9,6 +9,16 @@ bin/cloudflared.exe
 
 # 运行时数据：账号库、会话、牌局历史（含真实用户与对局数据，勿公开）
 data/
+# 防御：数据/密钥万一落在仓库其它位置也不提交
+*.jsonl
+accounts.json
+host.key
+*.pem
+.env
+.env.*
+
+# 本机运行配置（按需在项目根新建；可能含 TURN 凭据，不入库，缺省走内置默认值）
+poker.config.json
 
 # 本地工具记录与内部上下文备忘
 .workbuddy/

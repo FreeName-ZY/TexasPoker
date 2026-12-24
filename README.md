@@ -56,6 +56,7 @@ dist\牌局历史-win32-x64\牌局历史.exe    # 牌局历史查看器（独立
 
 - 桌面应用：改 `dist\德州扑克-win32-x64\poker.config.json`（与 `德州扑克.exe` 同一文件夹）。
 - 网页版 / 源码版桌面（`npm start`、`npm run app`）：改项目根目录的 `poker.config.json`。
+- 该文件属于**本机配置，不进仓库**（它还可能填 TURN 凭据，`.gitignore` 已忽略）；新建项目根 `poker.config.json` 即可，没有该文件时使用上表的默认名称。
 - 也可以设置环境变量 `POKER_CONFIG=某个 json 路径` 临时指定配置文件（优先级最高）。
 - 字段都可以省略，省略的字段用默认值；文件支持记事本保存的 UTF-8（带 BOM 也行）。JSON 写错时会自动忽略并回退默认名称，不会影响启动。
 - `appName` 只改界面与窗口标题，不会改 `德州扑克.exe` 的文件名（exe 名由 `package.json` 的 `productName` 决定，要改需重新打包）。
@@ -263,7 +264,7 @@ npm run dist         # 同时输出：
 | 账号与申请数据 | 与历史同一数据目录下的 `accounts.json`（网页版 `data/accounts.json`、桌面 `%APPDATA%\TexasPoker\accounts.json`），可用环境变量 `POKER_DATA_DIR` 改整个数据目录 |
 | 账号规则 | `lib/accountStore.js` 中 `USERNAME_RE`（2–16 位字母/数字/下划线/中文）、密码长度 4–32 |
 | 房主模式标记 | 桌面：`%APPDATA%\TexasPoker\host.key`（`npm run host-key` 生成）；环境变量 `POKER_HOST=1`（强制房主）/ `POKER_CLIENT_ONLY=1`（强制加入端） |
-| 界面名称（标题/大厅名/副标题） | `poker.config.json`：项目根目录（网页版/源码）或 `dist\德州扑克-win32-x64\poker.config.json`（打包桌面，exe 同目录）；字段 `appName`、`windowTitle`、`lobbyTitle`、`lobbySubtitle`；可用环境变量 `POKER_CONFIG` 指定其他路径 |
+| 界面名称（标题/大厅名/副标题） | `poker.config.json`：项目根目录（网页版/源码，需自建，不入库）或 `dist\德州扑克-win32-x64\poker.config.json`（打包桌面，exe 同目录）；字段 `appName`、`windowTitle`、`lobbyTitle`、`lobbySubtitle`；可用环境变量 `POKER_CONFIG` 指定其他路径 |
 | 牌局历史存放位置 | 浏览器版：项目下 `data/history/`（可用环境变量 `POKER_DATA_DIR` 改）；桌面应用：`%APPDATA%\TexasPoker\history\`（每场次一个 `.jsonl`） |
 | 查看器自定义目录 | 查看器内「添加文件夹」/ 拖入文件夹 / `--dir=` 参数；自定义目录记录在 `%APPDATA%\TexasPokerHistory\config.json` |
 | 公网通道超时 / 优先级 | `lib/tunnel.js` 的 `TunnelManager.start()`、`CF_ASSETS`、`TAILSCALE_HTTPS_PORTS` |
@@ -279,7 +280,7 @@ lib/badges.js         玩家徽章统计与评选（按昵称聚合历史，仅�
 lib/room.js          单房间牌局引擎（盲注、下注轮、全下边池、摊牌结算、超时托管、加时卡、准备下一手、秀牌、手牌记录、踢人、座位位置、视图中附带 badge/position）
 lib/accountStore.js  账号存储与审核（scrypt 加盐哈希、待审核/通过/拒绝、登录令牌、密码不落明文）
 lib/appConfig.js     界面名称配置读取（poker.config.json：appName / windowTitle / lobbyTitle / lobbySubtitle / voice）
-poker.config.json    界面名称配置文件（桌面打包后也会复制一份到 exe 同目录）
+poker.config.json    界面名称/语音 ICE 的本机配置文件（不入库，按需在项目根新建；桌面打包时若存在会复制一份到 exe 同目录）
 lib/historyStore.js  牌局历史 JSONL 读写（服务端、徽章统计与历史查看器共用；含 readAllRecords）
 lib/playerStats.js   角色数据统计（入池率/翻前加注/3B/4B/allin/玩到河牌/翻牌与转牌弃牌/收池/摊牌/河牌被反超/翻前领先未收池/偷鸡率/盈亏及数据之最）
 lib/tunnel.js        公网隧道管理器：Tailscale Funnel → Cloudflare → Serveo → localhost.run 顺序回退，断线自动重连
